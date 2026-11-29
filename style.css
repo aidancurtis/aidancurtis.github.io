@@ -39,6 +39,7 @@
   --muted: #5c5c57;
   --rule: #dcdad4;
   --code-bg: #efede8;
+  --ski-track: #d3d0c8;
   --link: #00668c;
   /* AA-compliant on the light background */
 }
@@ -51,6 +52,7 @@
     --muted: #b4b4ae;
     --rule: #4a4a46;
     --code-bg: #383835;
+    --ski-track: #4e4e49;
     --link: #7db9d8;
     /* softer blue: calmer on the warm gray, 6.5:1 contrast */
   }
@@ -413,6 +415,64 @@ pre code {
   margin-top: 40px;
 }
 
+/* ---------- Skier (assets/skier.js, About page only) ---------- */
+
+/* Drawn behind the text and invisible to the mouse */
+.ski-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.ski-canvas ~ .content {
+  position: relative;
+  z-index: 1;
+}
+
+.ski-panel {
+  position: fixed;
+  right: 16px;
+  bottom: 12px;
+  z-index: 2;
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  color: var(--muted);
+  font-size: 0.85rem;
+  pointer-events: none;
+}
+
+.ski-hint {
+  font-style: italic;
+  transition: opacity 0.6s;
+}
+
+.ski-hidden {
+  opacity: 0;
+}
+
+.ski-toggle {
+  padding: 2px 8px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.ski-toggle:hover {
+  color: var(--text);
+}
+
+.ski-toggle:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
 /* ---------- Mobile ---------- */
 
 @media (max-width: 600px) {
@@ -434,6 +494,13 @@ pre code {
   .site-nav {
     gap: 4px 16px;
   }
+
+  /* Below the content instead of floating, so it never covers text */
+  .ski-panel {
+    position: static;
+    justify-content: flex-end;
+    padding: 0 16px 16px;
+  }
 }
 
 /* Academics tend to print the page / resume link */
@@ -449,7 +516,9 @@ pre code {
     text-decoration: underline;
   }
 
-  .site-nav {
+  .site-nav,
+  .ski-canvas,
+  .ski-panel {
     display: none;
   }
 }
