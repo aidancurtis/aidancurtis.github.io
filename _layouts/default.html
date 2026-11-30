@@ -25,20 +25,39 @@
     <link rel="preload" href="{{ '/assets/fonts/eb-garamond.woff2' | relative_url }}" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="{{ '/assets/fonts/cormorant-garamond.woff2' | relative_url }}" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="{{ '/style.css' | relative_url }}" />
+    <!-- No crossfade into the About page: Chrome and Brave hold every new frame for half a second
+         if the animation's script arrives during one. Only the page being left can prevent it. -->
+    <script>
+      addEventListener("pageswap", (e) => {
+        const to = e.activation && e.activation.entry && e.activation.entry.url;
+        if (e.viewTransition && to && new URL(to).pathname === "{{ '/' | relative_url }}") {
+          e.viewTransition.skipTransition();
+        }
+      });
+    </script>
     {% if page.math %}
     <script
       defer
       src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js"
     ></script>
     {% endif %}
-    {% if page.juggle %}
-    <!-- The modules juggle.js imports, fetched alongside it rather than one after another -->
     {% assign js = '/assets/min/' %}
+    {% if page.juggle %}
+    <link rel="preload" href="{{ '/imgs/portrait-504.webp' | relative_url }}" as="image" type="image/webp" fetchpriority="high" />
+    <!-- The modules juggle.js imports, fetched alongside it rather than one after another -->
     <link rel="modulepreload" href="{{ js | append: 'juggle-ladder.js' | relative_url }}" />
     <link rel="modulepreload" href="{{ js | append: 'juggle-moves.js' | relative_url }}" />
     <link rel="modulepreload" href="{{ js | append: 'juggle-rig.js' | relative_url }}" />
     <link rel="modulepreload" href="{{ js | append: 'juggle-scenes.js' | relative_url }}" />
     <script type="module" src="{{ js | append: 'juggle.js' | relative_url }}"></script>
+    {% else %}
+    <!-- What the About page needs, fetched while idle so it's ready when it's clicked -->
+    <link rel="prefetch" href="{{ '/imgs/portrait-504.webp' | relative_url }}" as="image" />
+    <link rel="prefetch" href="{{ js | append: 'juggle.js' | relative_url }}" as="script" crossorigin />
+    <link rel="prefetch" href="{{ js | append: 'juggle-ladder.js' | relative_url }}" as="script" crossorigin />
+    <link rel="prefetch" href="{{ js | append: 'juggle-moves.js' | relative_url }}" as="script" crossorigin />
+    <link rel="prefetch" href="{{ js | append: 'juggle-rig.js' | relative_url }}" as="script" crossorigin />
+    <link rel="prefetch" href="{{ js | append: 'juggle-scenes.js' | relative_url }}" as="script" crossorigin />
     {% endif %}
   </head>
 

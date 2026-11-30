@@ -108,6 +108,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
    *   alpha: number, ink: number[]} | null} */
   let vision = null;
   let opening = playing; // waiting to kick off
+  const startSpot = Math.random(); // where along the pitch the ball's waiting, 0 to 1
   let snatched = false; // just kicked out of the visitor's hand
   /** @type {Ball} */ let ball = {
     x: 0, y: 0, vx: 0, vy: 0, sticky: false, away: false,
@@ -559,9 +560,10 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     special = "kickoff";
   }
 
-  /** Puts the ball on the ground in the middle, to start from. */
+  /** Puts the ball on the ground, somewhere different each visit, to start from. */
   function placeBall() {
-    ball = { x: width / 2, y: ground - BALL, vx: 0, vy: 0, sticky: false, away: false };
+    const edge = 45;
+    ball = { x: edge + startSpot * (width - edge * 2), y: ground - BALL, vx: 0, vy: 0, sticky: false, away: false };
     arc = null;
     plan = {
       who: -1, left: Infinity, at: { x: ball.x, y: ball.y }, touch: "foot", stand: 0,
@@ -569,10 +571,11 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     };
   }
 
-  /** One of them runs up and scoops it into play. */
+  /** Whoever's nearer runs up and scoops it into play. */
   function kickOff() {
     opening = false;
-    scoop(Math.random() < 0.5 ? 0 : 1, 0);
+    const [a, b] = players.map((p) => Math.abs(p.x - ball.x));
+    scoop(a < b ? 0 : 1, 0.36);
   }
 
   /** Nobody's watching closely, so they just pass it about and let people read. */
@@ -1740,7 +1743,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
 
   readColors();
 
-  /** Nothing is shown until the fonts are in, since the words are part of the scene. */
+  /** Nothing is shown until the links' font is in, since the words are part of the scene. */
   function start() {
     const pitch = /** @type {HTMLElement} */ (canvas.parentElement);
     layout();
@@ -1759,5 +1762,5 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     ).observe(pitch);
     wake();
   }
-  document.fonts.ready.then(start);
+  document.fonts.load('1em "EB Garamond"').then(start, start);
 })();
