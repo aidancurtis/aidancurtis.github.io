@@ -83,7 +83,9 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   let held = null;
   let grabbedClock = 0;
   let nextInjury = 40 * PACE;
-  let nextSkill = 22 * PACE;
+  let nextSkill = 12 * PACE;
+  let lastEngaged = 0; // when the visitor last took an interest
+  let lastSlack = -Infinity; // real time, ms
   let lastSkill = "";
   /** A kick that isn't an ordinary touch. @type {"" | "bicycle" | "over" | "kickoff"} */
   let special = "";
@@ -277,6 +279,8 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   function caughtSlacking() {
     if (!playing || opening || !onScreen || stuck || held || parked || special) return;
     if (crew.active() || players.some((p) => p.busy || p.lift > 0 || p.lie > 0)) return;
+    if (performance.now() - lastSlack < 180000) return; // it's only funny now and then
+    lastSlack = performance.now();
     const who = Math.random() < 0.5 ? 0 : 1;
     const p = players[who];
     for (const [i, q] of players.entries()) {
@@ -336,12 +340,26 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     scoop(Math.random() < 0.5 ? 0 : 1, 0);
   }
 
+  /** Nobody's watching closely, so they just pass it about and let people read. */
+  const calm = () => clock - lastEngaged > 20 * PACE;
+
+  /** The visitor is taking an interest. */
+  function engage() {
+    if (calm()) {
+      // Not everything that was put off, all at once
+      nextSkill = Math.max(nextSkill, clock + rand(5, 12) * PACE);
+      nextMishit = Math.max(nextMishit, clock + rand(15, 40) * PACE);
+      nextInjury = Math.max(nextInjury, clock + rand(30, 70) * PACE);
+    }
+    lastEngaged = clock;
+  }
+
   /** Every so often, someone goes down after a pass. @param {number} who */
   function maybeInjured(who) {
-    if (clock < nextInjury || stuck || held || parked || special || crew.active()) return;
+    if (clock < nextInjury || calm() || stuck || held || parked || special || crew.active()) return;
     const p = players[who];
     if (p.busy || p.lift > 0 || plan.who === who) return;
-    nextInjury = clock + rand(60, 130) * PACE;
+    nextInjury = clock + rand(120, 260) * PACE;
     crew.injure(p);
   }
 
@@ -412,14 +430,14 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
 
     if (clock - cheerAt < 6 * PACE && clock - lastParty > 20 * PACE && party(who)) return;
     if (wanted && touch === "foot" && clock - wanted.at < 4 * PACE && tapWord(wanted.word)) return;
-    if (clock > nextSkill && clock - lastHit > 3 && skill(who)) return;
+    if (clock > nextSkill && !calm() && clock - lastHit > 3 && skill(who)) return;
 
     const partnerReady =
       !other.busy &&
       Math.abs(other.x - other.home) < 90 && Math.abs(other.x - p.x) > width * 0.22;
     if (touchesLeft <= 0 && partnerReady && other.mood === "") {
       // Now and then one is hit all wrong
-      if (clock > nextMishit && clock - lastHit > 4 && touch === "foot" && mishit(who)) return;
+      if (clock > nextMishit && !calm() && clock - lastHit > 4 && touch === "foot" && mishit(who)) return;
       // Sometimes the partner will volley it straight back
       touchesLeft = Math.random() < 0.3 ? 0 : Math.floor(rand(1, 5));
       const next = touchesLeft === 0 ? "foot" : firstTouch();
@@ -670,7 +688,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
 
   function freeBall() {
     stuck = null;
-    nextMishit = clock + rand(60, 120) * PACE;
+    nextMishit = clock + rand(120, 240) * PACE;
   }
 
   /** A pass that's skied: it goes up off the foot at the sort of speed and angle that
@@ -703,7 +721,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
       nextMishit = clock + 4; // try again from somewhere else
       return false;
     }
-    nextMishit = clock + rand(60, 120) * PACE;
+    nextMishit = clock + rand(120, 240) * PACE;
     arc = null;
     ball.vx = best.vx;
     ball.vy = best.vy;
@@ -1262,6 +1280,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
         trail = trail.filter((s) => e.timeStamp - s.t < 70);
       } else if (e.pointerType === "mouse") {
         const over = e.target instanceof Node && pitch.contains(e.target);
+        if (over) engage();
         pitch.style.cursor = over && canGrab(at, e.target, false) ? "grab" : "";
       }
     },
@@ -1291,6 +1310,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   function grab(at) {
     if (!playing || held) return;
     opening = false;
+    engage();
     held = at;
     grabbedClock = clock;
     dropSpecials();
@@ -1398,6 +1418,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
 
   pitch.addEventListener("click", (e) => {
     if (!playing) return;
+    engage();
     const at = toPitch(e);
     crew.tap(at);
     if (performance.now() - letGoAt < 80) return; // that was the end of a drag
@@ -1445,6 +1466,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     const word = words.find((w) => w.link === link);
     if (word) wanted = { word, at: clock };
     if (link.hasAttribute("data-trophy")) cheerAt = clock;
+    if (word || link.hasAttribute("data-trophy")) engage();
   }
 
   readColors();
