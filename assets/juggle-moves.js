@@ -1,5 +1,7 @@
 // @ts-check
-/* A bicycle kick, and being caught having a rest. Used by juggle-ladder.js, which lends its stage directions. */
+/* A bicycle kick, a handball, and being caught having a rest. Used by juggle-ladder.js, which lends its stage directions. */
+
+import { BALL, FIST } from "./juggle-rig.js";
 
 /** @typedef {import("./juggle-rig.js").Point} Point */
 /** @typedef {import("./juggle-ladder.js").Actor} Actor */
@@ -11,17 +13,25 @@ export const BICYCLE = { x: -10, y: -55 };
 /** From leaving the ground to the kick, in seconds. */
 const RISE = 0.24;
 
+/** How far off the ground someone has to get to put a bent arm to a ball, and how long
+ * that takes. @param {number} height of the ball @param {number} gravity */
+export function leap(height, gravity) {
+  const lift = Math.max(9, height - BALL - FIST + 1);
+  return { lift, time: Math.sqrt((2 * lift) / gravity) };
+}
+
 /**
  * @template {Actor} P
  * @param {{wait: (s: number) => Script, over: (s: number, run: (k: number) => void) => Script,
  *   together: (...s: Script[]) => Script,
  *   pose: (p: P, pose: Actor["pose"]) => void,
+ *   walk: (p: P, x: number, pace?: number) => Script, onPitch: (x: number) => number,
  *   getUp: (p: P, time?: number) => Script, face: (p: P, x: number) => void,
  *   letGo: (p: P) => void, ease: (k: number) => number,
  *   gravity: number, ground: () => number, width: () => number, unpark: (p: P) => void}} stage
  */
 export function createMoves(stage) {
-  const { wait, over, together, pose, getUp, face, letGo, ease } = stage;
+  const { wait, over, together, pose, walk, onPitch, getUp, face, letGo, ease } = stage;
 
   /** Up, over, and down on the back.
    * @param {P} p facing away from where it's going
@@ -101,6 +111,111 @@ export function createMoves(stage) {
     p.busy = false;
   }
 
+  /** Up for a header, with a fist beside it. Nobody's supposed to notice.
+   * @param {P} p @param {P} other
+   * @param {() => Point} target where the ball is, or will be
+   * @param {() => number} due seconds until it's struck
+   * @param {() => boolean} hit whether it was, when the time comes @returns {Script} */
+  function* fist(p, other, target, due, hit) {
+    const way = Math.sign(other.x - p.x) || p.facing;
+    for (const q of [p, other]) {
+      letGo(q);
+      pose(q, "ready");
+      q.goal = q.x;
+      q.pace = 0;
+    }
+    // Out of the way, if there's room
+    other.goal = onPitch(p.x + way * Math.max(38, Math.abs(other.x - p.x)));
+    other.pace = 120;
+    const jump = leap(stage.ground() - target().y, stage.gravity);
+    const under = () => onPitch(target().x - way * 6);
+    // Get under it, and sink
+    while (due() > jump.time) {
+      p.goal = under();
+      p.pace = 110;
+      p.facing = way;
+      if (due() < jump.time + 0.12) pose(p, "crouch");
+      face(other, p.x);
+      yield;
+    }
+    pose(p, "");
+    const speed = stage.gravity * jump.time;
+    const from = p.x;
+    let t = 0;
+    /** @param {number} k how far through the swing */
+    const swing = (k) => {
+      const s = p.rig.joints.shoulders[0];
+      const at = target();
+      // From beside the ear, up and through
+      const cocked = { x: s.x - way * 3, y: s.y - 9 };
+      const end = { x: at.x - way, y: at.y + BALL + 1 };
+      p.grips = [{ x: cocked.x + (end.x - cocked.x) * k, y: cocked.y + (end.y - cocked.y) * k }, null];
+    };
+    for (; due() > STEP; t += STEP) {
+      const k = Math.min(1, t / jump.time);
+      p.facing = way;
+      p.lift = Math.max(0, speed * t - (stage.gravity * t * t) / 2);
+      p.x = p.goal = from + (under() - from) * k;
+      swing(ease(Math.max(0, (k - 0.45) / 0.55)));
+      yield;
+    }
+    swing(1);
+    const got = hit();
+    const end = p.grips[0] ?? target();
+    const above = { x: end.x - p.x, y: end.y - (stage.ground() - p.lift) };
+    yield;
+    // Down, with the arm still up there
+    for (let v = speed - stage.gravity * t; p.lift > 0; v -= stage.gravity * STEP) {
+      p.lift = Math.max(0, p.lift + v * STEP);
+      p.grips = [{ x: p.x + above.x, y: stage.ground() - p.lift + above.y }, null];
+      yield;
+    }
+    p.lift = 0;
+    if (!got) {
+      letGo(p);
+      pose(p, "oops");
+      yield* wait(0.5);
+      pose(p, "");
+      pose(other, "");
+      p.busy = other.busy = false;
+      return;
+    }
+    yield* together(
+      (function* () {
+        yield* wait(0.16);
+        letGo(p);
+        // Off they go: what a goal
+        yield* walk(p, onPitch(p.x - way * 46), 170);
+        face(p, other.x);
+        pose(p, "cheer");
+        yield* wait(0.7);
+        // With the head. Obviously.
+        pose(p, "header");
+        yield* wait(1.3);
+      })(),
+      (function* () {
+        yield* wait(0.2);
+        pose(other, "oops");
+        yield* wait(0.4);
+        face(other, p.x);
+        pose(other, "handball");
+        yield* wait(1.4);
+        pose(other, "");
+        other.facing = way; // to the referee, who isn't there
+        yield* wait(0.12);
+        pose(other, "wave");
+        yield* wait(0.65);
+      })(),
+    );
+    face(other, p.x);
+    pose(other, "shrug");
+    pose(p, "shrug");
+    yield* wait(0.55);
+    pose(p, "");
+    pose(other, "");
+    p.busy = other.busy = false;
+  }
+
   /** One leg up over the other knee. @param {P} p @param {number} wag of the foot */
   function crossLegs(p, wag) {
     p.reach = [{ x: p.x + p.facing * 8, y: stage.ground() - 14.5, pitch: 0.75 + wag }, null];
@@ -174,6 +289,7 @@ export function createMoves(stage) {
 
   return {
     bicycle,
+    fist,
     lounge,
     caught,
   };

@@ -1,6 +1,6 @@
 // @ts-check
 import { createCrew } from "./juggle-ladder.js";
-import { BICYCLE } from "./juggle-moves.js";
+import { BICYCLE, leap } from "./juggle-moves.js";
 import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
 
 /* Two players juggling and volleying a soccer ball in the .pitch element.
@@ -82,12 +82,15 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
    * @type {Point | null} */
   let held = null;
   let grabbedClock = 0;
+  let teased = 0; // jumps at the ball since the visitor took hold of it
+  let lastDropFisted = false;
+  let lastFist = -99; // when the ball was last handled, in seconds of play
   let nextInjury = 40 * PACE;
   let nextSkill = 12 * PACE;
   let lastEngaged = 0; // when the visitor last took an interest
   let lastSlack = -Infinity; // real time, ms
   let lastSkill = "";
-  /** A kick that isn't an ordinary touch. @type {"" | "bicycle" | "over" | "kickoff" | "bad touch"} */
+  /** A kick that isn't an ordinary touch. @type {"" | "bicycle" | "over" | "kickoff" | "bad touch" | "fist"} */
   let special = "";
   /** The ball, waiting on the ground. @type {Point | null} */
   let parked = null;
@@ -232,6 +235,97 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
       return true;
     }
     bicycleKick(who);
+    return true;
+  }
+
+  /** Off a fist, and away. @param {number} who */
+  function punched(who) {
+    lastFist = clock;
+    arc = null;
+    ball.vx = towardPartner(who) * rand(170, 230);
+    ball.vy = -rand(110, 170);
+    ball.sticky = false;
+    planChase(0.1);
+  }
+
+  /** Nobody's in the middle of anything. */
+  const atEase = () =>
+    !stuck && !crew.active() && !vision &&
+    !players.some((p) => p.busy || p.lie > 0.02);
+
+  /** A ball dropped from high over someone's head is there to be headed. Or is it?
+   * Returns whether they've gone for it. */
+  function fistDrop() {
+    if (lastDropFisted || Math.random() > 0.5 || !atEase()) {
+      lastDropFisted = false;
+      return false;
+    }
+    if (Math.hypot(ball.vx, ball.vy) > 90) return false; // thrown, not dropped
+    const near = [0, 1]
+      .filter((i) => Math.abs(players[i].x - ball.x) < 30 && players[i].lift === 0)
+      .sort((a, b) => Math.abs(players[a].x - ball.x) - Math.abs(players[b].x - ball.x));
+    if (!near.length) return false;
+    const who = near[0];
+    const b = { ...ball };
+    let lowest = Infinity;
+    /** @type {{t: number, x: number, y: number} | null} */ let best = null;
+    for (let t = STEP; t < 2; t += STEP) {
+      if (fly(b) !== "") break;
+      const h = ground - b.y;
+      if (h < 72) break;
+      // As high as they can get to in time
+      const jump = leap(h, GRAVITY);
+      if (h > 92 || b.vy < 0 || t < jump.time + 0.1) continue;
+      if (h < lowest) {
+        lowest = h;
+        best = { t, x: b.x, y: b.y };
+      }
+      break;
+    }
+    if (!best || best.x !== inBounds(best.x)) return false;
+    lastDropFisted = true;
+    const p = players[who];
+    const at = { x: best.x, y: best.y };
+    plan = {
+      who, left: best.t, at, touch: "head", stand: p.x, facing: towardPartner(who),
+      delay: 0, saved: false,
+    };
+    special = "fist";
+    const mine = plan;
+    crew.fist(p, () => at, () => (plan === mine ? plan.left : 0), () => true);
+    return true;
+  }
+
+  /** They've jumped for a ball held overhead, again and again, and had enough.
+   * Returns whether they've gone for it. @param {Player} p */
+  function fistHeld(p) {
+    const h = ground - ball.y;
+    if (!held || teased < 4 || h > 98 || clock - lastFist < 12 || !atEase()) return false;
+    if (Math.abs(ball.x - p.x) > 34 || ball.x !== inBounds(ball.x) || players.some((q) => q.lift > 0)) return false;
+    teased = 0;
+    const mine = held;
+    const start = { x: ball.x, y: ball.y };
+    const due = clock + leap(h, GRAVITY).time + 0.16;
+    const who = players.indexOf(p);
+    crew.fist(
+      p,
+      // It's only where the visitor still has it, up to a point
+      () => ({ x: start.x + clamp(ball.x - start.x, -14, 14), y: start.y + clamp(ball.y - start.y, -6, 10) }),
+      () => due - clock,
+      () => {
+        const hand = p.rig.joints.hands[0];
+        if (!held || !mine || Math.hypot(hand.x - ball.x, hand.y - ball.y) > BALL + 13) return false;
+        held = null;
+        pressed = null;
+        trail = [];
+        document.documentElement.classList.remove("holding-ball");
+        letGoAt = performance.now();
+        lastHit = clock;
+        plan = { ...plan, who, touch: "head", at: { x: ball.x, y: ball.y } };
+        punched(who);
+        return true;
+      },
+    );
     return true;
   }
 
@@ -645,6 +739,10 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     }
     const kind = special;
     special = "";
+    if (kind === "fist") {
+      punched(who);
+      return;
+    }
     if (kind === "bad touch") {
       badTouch(who);
       return;
@@ -1230,6 +1328,8 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   /** A jump at a ball held overhead. @param {Player} p */
   function jumpFor(p) {
     if (p.hop || Math.random() > STEP * 1.6) return;
+    if (fistHeld(p)) return;
+    teased++;
     p.hop = 190;
   }
 
@@ -1579,6 +1679,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     engage();
     held = at;
     grabbedClock = clock;
+    teased = 0;
     dropSpecials();
     snatched = false;
     trail = [];
@@ -1631,6 +1732,10 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
       ball.x > BALL && ball.x < width - BALL &&
       ball.y > ceiling + BALL && ball.y <= ground - BALL;
     if (!inside) comeHome();
+    else if (fistDrop()) {
+      wake();
+      return;
+    }
     planChase(Math.max(wait, crew.settling()));
     wake();
   }

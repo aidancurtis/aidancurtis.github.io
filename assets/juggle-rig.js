@@ -10,7 +10,8 @@
 /** @typedef {"foot" | "knee" | "chest" | "head" | "heel"} Touch */
 /** @typedef {"" | "scratch" | "reach" | "windup" | "throw" | "shrug" | "crouch" |
  *   "hips" | "clap" | "cheer" | "ready" | "punch" | "pump" | "duck" | "facepalm" |
- *   "clutch" | "sit" | "dazed" | "flat" | "wave" | "hurt" | "call" | "bicycle" | "hoist" | "oops" | "lounge" | "nudge" | "hail"} Pose */
+ *   "clutch" | "sit" | "dazed" | "flat" | "wave" | "hurt" | "call" | "bicycle" | "hoist" | "oops" | "lounge" | "nudge" | "hail" |
+ *   "peer" | "handball" | "header"} Pose */
 /** `t` is seconds from contact: negative before, positive after. `out` is the ball's
  * velocity off the touch, and `power` is 1 for a full kick. `soft` is 1 when taking the
  * pace off a pass.
@@ -907,6 +908,22 @@ export function createRig(startX, startFacing) {
         case "hail": // over here
           want = i ? { f: 1, s: 2, d: 16 } : { f: 4 + Math.sin(t * 11) * 6, s: 2, d: -15.5 };
           rate = 20;
+          break;
+        case "peer": // a hand to the brow
+          want = { f: 5.5, s: 2, d: -8.5 };
+          rate = 22;
+          break;
+        case "handball": // one arm held out, and slapped by the other
+          want = i
+            ? { f: 9, s: 0, d: -1.5 - Math.max(0, Math.sin(t * 15)) * 7 }
+            : { f: 15.5, s: 1, d: 1.5 };
+          rate = 34;
+          break;
+        case "header": // off the top of the head, honest
+          want = i
+            ? { f: 4, s: 7, d: 10 }
+            : { f: 1, s: 0, d: -11 - Math.max(0, Math.sin(t * 13)) * 5 };
+          rate = 30;
           break;
         case "oops":
           want = { f: 0, s: 2.5, d: -8.5 }; // hands on the head

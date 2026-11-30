@@ -62,6 +62,11 @@ export function createCrew(world) {
   /** Things one or both players are doing on the side. @type {Script[]} */
   let acts = [];
   let lastGag = "";
+  /** Whether the ball has just been handled, and nobody saw a thing. */
+  let handled = false;
+  let lastHandled = false;
+  /** The visitor wants the ball back in play, so never mind the argument. */
+  let hurry = false;
   let lastCarried = false;
   /** The medics, while they're on. @type {Actor[]} */
   let medics = [];
@@ -876,6 +881,10 @@ export function createCrew(world) {
       yield;
     }
 
+    const sly = !lastHandled && Math.random() < 0.6;
+    lastHandled = sly;
+    if (sly) yield* glance(a, b, need);
+
     // A punch up into the word knocks the ball off it
     pose(a, "punch");
     yield* over(0.34, () => {
@@ -884,11 +893,113 @@ export function createCrew(world) {
       brace(b);
     });
     climbing = false;
+    if (sly) {
+      yield* handball(a, b, base, need);
+      a.busy = false;
+      script = null;
+      errand = putAway(a, b, base, lies, 0);
+      return;
+    }
     const down = need / SLIDE + 0.25;
     a.busy = false; // free to play as soon as they're down
     script = null;
     errand = putAway(a, b, base, lies, need);
     world.free(down + 0.2);
+  }
+
+  /** Leaning out from the ladder to see if anyone's looking, one way and then the other.
+   * @param {P} a @param {P} b @param {number} c how far up they are @returns {Script} */
+  function* glance(a, b, c) {
+    /** @param {number} way @param {number} k */
+    const lean = (way, k) => {
+      climbAt(a, c);
+      a.tilt += way * 0.42 * k;
+      // Hanging on with the other hand
+      a.grips[way > 0 ? 0 : 1] = null;
+      a.watch = { x: a.x + way * 120, y: world.ground() - a.lift - 30 };
+      brace(b);
+    };
+    pose(a, "peer");
+    for (const way of [-1, 1]) {
+      yield* over(0.28, (k) => lean(way, ease(k)));
+      yield* over(0.3, () => lean(way, 1));
+      yield* over(0.22, (k) => lean(way, 1 - ease(k)));
+    }
+    a.watch = null;
+    pose(a, "");
+    yield* over(0.12, () => {
+      climbAt(a, c);
+      brace(b);
+    });
+  }
+
+  /** The ball's down, by way of a fist. One appeals for it, and the other says it came
+   * off their head. @param {P} a @param {P} b @param {number} base
+   * @param {number} top how far up the climber is @returns {Script} */
+  function* handball(a, b, base, top) {
+    handled = true;
+    hurry = false;
+    world.free(0.1);
+    const away = Math.sign(b.x - base) || 1;
+    // Either side of the ladder, unless it's up against the edge
+    const room = base - away * 30 === onPitch(base - away * 30);
+    const spot = onPitch(base + away * (room ? -30 : 24));
+    const apart = onPitch(room ? base + away * 34 : spot + away * 36);
+    /** @param {number} seconds @returns {Script} */
+    const beat = function* (seconds) {
+      for (let t = 0; t < seconds && !hurry; t += STEP) yield;
+    };
+    const slide = function* () {
+      // Caught with a fist in the air
+      for (let t = 0; t < 0.4; t += STEP) {
+        climbAt(a, top);
+        a.grips[0] = null;
+        yield;
+      }
+      pose(a, "");
+      for (let c = top; c > 0; ) {
+        c = Math.max(0, c - SLIDE * 0.8 * STEP);
+        climbAt(a, c);
+        a.grips = [rung(c + 40, HALF), rung(c + 37, -HALF)];
+        a.plants = [rung(c, HALF), rung(c, -HALF)];
+        yield;
+      }
+      letGo(a);
+      a.lift = 0;
+      a.tilt = 0;
+      // Well clear of the evidence
+      if (!hurry) yield* walk(a, spot, 150);
+      face(a, b.x);
+      pose(a, "header");
+    };
+    // It's a moment before it sinks in
+    const appeal = function* () {
+      yield* beat(0.3);
+      letGo(b);
+      pose(b, "oops");
+      yield* beat(0.35);
+      pose(b, "");
+      if (!hurry) yield* walk(b, apart, 130);
+      face(b, base);
+      pose(b, "handball");
+    };
+    yield* together(slide(), appeal());
+    face(a, b.x);
+    face(b, a.x);
+    yield* beat(0.9);
+    // To the referee, who isn't there
+    pose(b, "");
+    b.facing = away;
+    yield* beat(0.12);
+    pose(b, "wave");
+    yield* beat(0.65);
+    face(b, a.x);
+    pose(b, "shrug");
+    pose(a, "shrug");
+    yield* beat(0.7);
+    pose(a, "");
+    pose(b, "");
+    handled = false;
   }
 
   /** Down the ladder and back into play, while the other takes it away.
@@ -1158,7 +1269,7 @@ export function createCrew(world) {
   }
 
   const moves = createMoves({
-    wait, over, together, pose, getUp, face, letGo, ease, gravity,
+    wait, over, together, pose, walk, onPitch, getUp, face, letGo, ease, gravity,
     ground: world.ground, width: world.width,
     unpark: (/** @type {P} */ p) => {
       partying = null;
@@ -1262,6 +1373,7 @@ export function createCrew(world) {
     stretcher = null;
     partying = null;
     kicking = null;
+    handled = hurry = false;
     scenes.reset();
     boot = null;
     climbing = false;
@@ -1301,6 +1413,28 @@ export function createCrew(world) {
       );
     },
 
+    /** Not with the head. @param {P} p @param {() => Point} target
+     * @param {() => number} due @param {() => boolean} hit */
+    fist(p, target, due, hit) {
+      const other = players[0] === p ? players[1] : players[0];
+      p.busy = other.busy = true;
+      // They may have been jumping for it themselves, and have to come down
+      acts.push(
+        (function* () {
+          for (let v = 0; other.lift > 0; v += gravity * STEP) {
+            other.lift = Math.max(0, other.lift - v * STEP);
+            yield;
+          }
+        })(),
+      );
+      const script = (function* () {
+        yield* moves.fist(p, other, target, due, hit);
+        partying = null;
+      })();
+      partying = { p, other, script };
+      acts.push(script);
+    },
+
     /** They lift the cup. @param {P} p has the ball at their feet */
     trophy(p) {
       const other = players[0] === p ? players[1] : players[0];
@@ -1334,6 +1468,7 @@ export function createCrew(world) {
 
     /** The visitor has taken the ball: back to work, though the cup goes back first. */
     endParty() {
+      hurry = handled;
       scenes.unrate();
       if (!partying) return;
       const { p, other, script } = partying;
@@ -1342,6 +1477,7 @@ export function createCrew(world) {
         q.squat = 0;
         q.reach = [null, null];
         q.watch = null;
+        letGo(q);
       }
       acts = acts.filter((s) => s !== script);
       // Someone in mid-air has a script of their own to finish
@@ -1376,7 +1512,7 @@ export function createCrew(world) {
 
     /** @param {{x: number, y: number, word: W}} ball */
     start(ball) {
-      if (errand || acts.length) {
+      if (script || errand || acts.length) {
         standDown();
         ladder = null;
       }
@@ -1388,7 +1524,14 @@ export function createCrew(world) {
         p.pace = 0;
         pose(p, "");
       }
-      script = scene(ball);
+      script = (function* () {
+        // Anyone who was still up the last ladder gets down first
+        while (players.some((p) => p.lift > 0)) {
+          for (const p of players) p.lift = Math.max(0, p.lift - SLIDE * STEP);
+          yield;
+        }
+        yield* scene(ball);
+      })();
     },
 
     /** The visitor got the ball down. Returns how long the players need. */
