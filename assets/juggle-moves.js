@@ -1,6 +1,5 @@
 // @ts-check
-/* Set pieces that don't involve the ladder: a bicycle kick, and a run out with the
-   trophy. Used by juggle-ladder.js, which lends its stage directions. */
+/* A bicycle kick, and being caught having a rest. Used by juggle-ladder.js, which lends its stage directions. */
 
 /** @typedef {import("./juggle-rig.js").Point} Point */
 /** @typedef {import("./juggle-ladder.js").Actor} Actor */
@@ -15,17 +14,14 @@ const RISE = 0.24;
 /**
  * @template {Actor} P
  * @param {{wait: (s: number) => Script, over: (s: number, run: (k: number) => void) => Script,
- *   walk: (p: P, x: number, pace?: number) => Script, together: (...s: Script[]) => Script,
+ *   together: (...s: Script[]) => Script,
  *   pose: (p: P, pose: Actor["pose"]) => void,
  *   getUp: (p: P, time?: number) => Script, face: (p: P, x: number) => void,
- *   onPitch: (x: number) => number, letGo: (p: P) => void, ease: (k: number) => number,
- *   run: number, gravity: number, ground: () => number, width: () => number,
- *   ink: () => string, unpark: (p: P) => void}} stage
+ *   letGo: (p: P) => void, ease: (k: number) => number,
+ *   gravity: number, ground: () => number, width: () => number, unpark: (p: P) => void}} stage
  */
 export function createMoves(stage) {
-  const { wait, over, walk, together, pose, getUp, face, onPitch, letGo, ease } = stage;
-  /** Whoever has the trophy. @type {P | null} */
-  let holder = null;
+  const { wait, over, together, pose, getUp, face, letGo, ease } = stage;
 
   /** Up, over, and down on the back.
    * @param {P} p facing away from where it's going
@@ -105,77 +101,6 @@ export function createMoves(stage) {
     p.busy = false;
   }
 
-  /** A jump for joy, from the knees, with the arms left where they are.
-   * @param {P} p @returns {Script} */
-  function* leap(p) {
-    yield* over(0.14, (k) => (p.squat = 0.28 * ease(k)));
-    const speed = 165;
-    const time = (2 * speed) / stage.gravity;
-    yield* over(time, (k) => {
-      const t = k * time;
-      p.squat = 0.28 * Math.max(0, 1 - k * 4);
-      p.lift = Math.max(0, speed * t - (stage.gravity * t * t) / 2);
-    });
-    p.lift = 0;
-    yield* over(0.12, (k) => (p.squat = 0.2 * Math.sin(k * Math.PI)));
-    p.squat = 0;
-  }
-
-  /** One minds the ball while the other fetches the cup.
-   * @param {P} p has the ball @param {P} other @returns {Script} */
-  function* party(p, other) {
-    const edge = other.x < stage.width() / 2 ? -1 : 1;
-    const off = edge < 0 ? -30 : stage.width() + 30;
-    p.goal = p.x;
-    p.pace = 0;
-    pose(p, "");
-    yield* walk(other, off, stage.run * 0.95);
-    holder = other;
-    pose(other, "hoist");
-    other.rig.reset(other.x, -edge);
-    // Back on with it overhead, all the way to the other
-    const spot = onPitch(p.x + edge * 34);
-    yield* together(
-      walk(other, spot, stage.run * 0.62),
-      (function* () {
-        yield* wait(0.5);
-        face(p, other.x);
-        pose(p, "cheer");
-        for (let i = 0; i < 2; i++) yield* leap(p);
-      })(),
-    );
-    face(other, p.x);
-    face(p, other.x);
-    // Up and down, the pair of them, out of step
-    const bounce = function* (/** @type {P} */ who, /** @type {number} */ delay) {
-      yield* wait(delay);
-      for (let i = 0; i < 3; i++) yield* leap(who);
-    };
-    pose(p, "cheer");
-    yield* together(bounce(p, 0), bounce(other, 0.17));
-    yield* wait(0.25);
-    pose(p, "clap");
-    yield* wait(0.6);
-    pose(p, "");
-    p.busy = false;
-    stage.unpark(p);
-    yield* takeBack(other, p);
-  }
-
-  /** Off with the cup again, the way that doesn't run into the other.
-   * @param {P} other @param {P} p @returns {Script} */
-  function* takeBack(other, p) {
-    const edge = other.x < p.x ? -1 : 1;
-    pose(other, "hoist");
-    yield* walk(other, edge < 0 ? -30 : stage.width() + 30, stage.run * 0.6);
-    holder = null;
-    pose(other, "");
-    other.x = other.goal = edge < 0 ? -20 : stage.width() + 20;
-    other.rig.reset(other.x, -edge);
-    yield* walk(other, onPitch(edge < 0 ? 24 : stage.width() - 24), stage.run * 0.8);
-    other.busy = false;
-  }
-
   /** One leg up over the other knee. @param {P} p @param {number} wag of the foot */
   function crossLegs(p, wag) {
     p.reach = [{ x: p.x + p.facing * 8, y: stage.ground() - 14.5, pitch: 0.75 + wag }, null];
@@ -251,39 +176,5 @@ export function createMoves(stage) {
     bicycle,
     lounge,
     caught,
-    party,
-    takeBack,
-    /** @returns {P | null} */
-    holder: () => holder,
-    reset() {
-      if (holder) letGo(holder);
-      holder = null;
-    },
-
-    /** A cup between the hands. @param {CanvasRenderingContext2D} c */
-    draw(c) {
-      if (!holder) return;
-      const [a, b] = holder.rig.drawn().hands;
-      const x = (a.x + b.x) / 2;
-      const y = Math.min(a.y, b.y) + 1;
-      c.save();
-      c.translate(x, y);
-      c.fillStyle = c.strokeStyle = stage.ink();
-      c.fillRect(-4, -2, 8, 2.4); // base
-      c.fillRect(-1, -5, 2, 4); // stem
-      c.beginPath(); // bowl
-      c.moveTo(-5.2, -14);
-      c.lineTo(5.2, -14);
-      c.quadraticCurveTo(5, -5.2, 0, -4.6);
-      c.quadraticCurveTo(-5, -5.2, -5.2, -14);
-      c.fill();
-      c.lineWidth = 1.4; // handles
-      for (const s of [-1, 1]) {
-        c.beginPath();
-        c.arc(s * 5.4, -10.6, 2.6, 0, Math.PI * 2);
-        c.stroke();
-      }
-      c.restore();
-    },
   };
 }

@@ -1,5 +1,6 @@
 // @ts-check
 import { createMoves } from "./juggle-moves.js";
+import { createScenes } from "./juggle-scenes.js";
 import { createRig, FIST, HEAD, SHOULDER } from "./juggle-rig.js";
 
 /* What the two players do when the ball gets stuck on a word: try and fail to get
@@ -24,7 +25,8 @@ import { createRig, FIST, HEAD, SHOULDER } from "./juggle-rig.js";
  * @param {{players: P[], words: () => W[],
  *   nudge: (word: W, at: Point, vx: number, vy: number) => void, step: number, gravity: number, run: number,
  *   ground: () => number, width: () => number, colors: () => {ink: string},
- *   setMood: (p: P, mood: "" | "clap" | "oops", seconds: number) => void,
+ *   inRally: () => boolean, shun: (p: P | null) => void, overhead: (p: P) => void,
+ *   kicked: () => boolean, setMood: (p: P, mood: "" | "clap" | "oops", seconds: number) => void,
  *   free: (delay: number) => void, playing: () => P | null,
  *   unpark: (p: P) => void}} world
  */
@@ -1156,14 +1158,25 @@ export function createCrew(world) {
   }
 
   const moves = createMoves({
-    wait, over, walk, together, pose, getUp, face, onPitch, letGo, ease, run, gravity,
-    ground: world.ground, width: world.width, ink: () => world.colors().ink,
+    wait, over, together, pose, getUp, face, letGo, ease, gravity,
+    ground: world.ground, width: world.width,
     unpark: (/** @type {P} */ p) => {
       partying = null;
       world.unpark(p);
     },
   });
-  /** Who's celebrating, until the visitor spoils it. @type {{p: P, other: P, script: Script} | null} */
+  const scenes = createScenes({
+    wait, over, walk, together, pose, face, onPitch, letGo, ease, run, gravity,
+    ground: world.ground, width: world.width, ink: () => world.colors().ink,
+    unpark: world.unpark, playing: world.playing, inRally: world.inRally, shun: world.shun,
+    overhead: world.overhead, kicked: world.kicked,
+    done: () => {
+      partying = null;
+    },
+  });
+  /** Whoever is in the middle of a bicycle kick. @type {P | null} */
+  let kicking = null;
+  /** A scene the visitor can spoil by taking the ball. @type {{p: P, other: P, script: Script} | null} */
   let partying = null;
 
   /** After the visitor frees the ball: whoever isn't needed for it takes the ladder
@@ -1248,7 +1261,8 @@ export function createCrew(world) {
     medics = [];
     stretcher = null;
     partying = null;
-    moves.reset();
+    kicking = null;
+    scenes.reset();
     boot = null;
     climbing = false;
     for (const p of players) {
@@ -1278,14 +1292,31 @@ export function createCrew(world) {
     /** @param {P} p @param {Point} at @param {() => number} due @param {number} facing */
     bicycle(p, at, due, facing) {
       p.busy = true;
-      acts.push(moves.bicycle(p, at, due, facing));
+      acts.push(
+        (function* () {
+          kicking = p;
+          yield* moves.bicycle(p, at, due, facing);
+          kicking = null;
+        })(),
+      );
     },
 
-    /** @param {P} p has the ball at their feet */
-    party(p) {
+    /** They lift the cup. @param {P} p has the ball at their feet */
+    trophy(p) {
       const other = players[0] === p ? players[1] : players[0];
       p.busy = other.busy = true;
-      const script = moves.party(p, other);
+      const script = scenes.trophy(p, other);
+      partying = { p, other, script };
+      acts.push(script);
+    },
+
+    rate: () => scenes.rate(players),
+
+    /** A bad touch. @param {P} p */
+    marked(p) {
+      const other = players[0] === p ? players[1] : players[0];
+      p.busy = true;
+      const script = scenes.rated(p, other);
       partying = { p, other, script };
       acts.push(script);
     },
@@ -1303,6 +1334,7 @@ export function createCrew(world) {
 
     /** The visitor has taken the ball: back to work, though the cup goes back first. */
     endParty() {
+      scenes.unrate();
       if (!partying) return;
       const { p, other, script } = partying;
       partying = null;
@@ -1312,18 +1344,27 @@ export function createCrew(world) {
         q.watch = null;
       }
       acts = acts.filter((s) => s !== script);
-      p.busy = false;
-      pose(p, "");
-      if (moves.holder()) {
-        acts.push(moves.takeBack(other, p));
-      } else {
+      // Someone in mid-air has a script of their own to finish
+      if (kicking !== p) {
+        p.busy = false;
+        pose(p, "");
+      }
+      const tidy = scenes.cutShort(p, other);
+      if (tidy) {
+        other.busy = true;
+        pose(other, "");
+        acts.push(tidy);
+      } else if (kicking !== other) {
         other.busy = false;
         pose(other, "");
       }
     },
 
-    /** The trophy, over everything. @param {CanvasRenderingContext2D} c */
-    drawTrophy: (c) => moves.draw(c),
+    /** Whatever's been brought on. @param {CanvasRenderingContext2D} c */
+    drawProps: (c) => scenes.drawProps(c),
+
+    /** @param {CanvasRenderingContext2D} c */
+    drawRatings: (c) => scenes.drawRatings(c),
 
     /** @param {P} p */
     injure(p) {
@@ -1393,6 +1434,7 @@ export function createCrew(world) {
       if (script?.next().done) script = null;
       if (errand?.next().done) errand = null;
       acts = acts.filter((s) => !s.next().done);
+      scenes.step();
       for (const m of medics) {
         m.poseFor += STEP;
         const gap = m.goal - m.x;

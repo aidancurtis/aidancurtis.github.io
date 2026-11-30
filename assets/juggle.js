@@ -87,12 +87,26 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   let lastEngaged = 0; // when the visitor last took an interest
   let lastSlack = -Infinity; // real time, ms
   let lastSkill = "";
-  /** A kick that isn't an ordinary touch. @type {"" | "bicycle" | "over" | "kickoff"} */
+  /** A kick that isn't an ordinary touch. @type {"" | "bicycle" | "over" | "kickoff" | "bad touch"} */
   let special = "";
   /** The ball, waiting on the ground. @type {Point | null} */
   let parked = null;
-  let cheerAt = -99; // when the championship was last asked about
-  let lastParty = -99;
+  /** The scene the visitor is pointing at, until the next touch or they look away. */
+  let asked = "";
+  /** When each scene was last put on. @type {Record<string, number>} */
+  const shown = {};
+  let tempo = 1; // slows down when there's something to see
+  let shunner = -1; // whoever has turned their back on the other
+  /** Whoever's overhead kick has been set up, and how far it's got.
+   * @type {{who: number, struck: boolean} | null} */
+  let overhead = null;
+  /** The next few touches, if they've been seen in advance, and what was seen.
+   * @type {{arc: Arc | null, plan: Plan | null, wild: Point | null, by: number}[]} */
+  let fate = [];
+  /** @type {{rigs: {rig: ReturnType<typeof createRig>, alpha: number, done: boolean}[],
+   *   paths: {points: Point[], alpha: number, done: boolean}[], ring: Point, grown: number,
+   *   alpha: number, ink: number[]} | null} */
+  let vision = null;
   let opening = playing; // waiting to kick off
   let snatched = false; // just kicked out of the visitor's hand
   /** @type {Ball} */ let ball = {
@@ -123,9 +137,9 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
   /** @param {number} who */
   const towardPartner = (who) =>
-    players[1 - who].x === players[who].x
+    (players[1 - who].x === players[who].x
       ? players[who].facing
-      : Math.sign(players[1 - who].x - players[who].x);
+      : Math.sign(players[1 - who].x - players[who].x)) * (who === shunner ? -1 : 1);
   /** @param {number} x */
   const inBounds = (x) => clamp(x, EDGE, width - EDGE);
 
@@ -210,13 +224,20 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     const which = lastSkill === "bicycle" ? "over" : "bicycle";
     lastSkill = which;
     nextSkill = clock + rand(40, 60) * PACE;
-    const facing = towardPartner(who);
     if (which === "over") {
       // Rainbow: up over the head, back over with the heel
       special = "over";
       lob(who, "heel");
       return true;
     }
+    bicycleKick(who);
+    return true;
+  }
+
+  /** Up over their head, and back towards their partner. @param {number} who */
+  function bicycleKick(who) {
+    const p = players[who];
+    const facing = towardPartner(who);
     // Facing away from the partner, so it goes over the head towards them
     const at = { x: p.x - facing * BICYCLE.x, y: ground + BICYCLE.y };
     const top = at.y - 18;
@@ -229,27 +250,269 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     special = "bicycle";
     const mine = plan;
     crew.bicycle(p, at, () => (plan === mine ? plan.left : 0), -facing);
+  }
+
+  /** Just passing it about, with nothing else going on. */
+  const inRally = () =>
+    arc !== null && special === "" && !vision && !stuck && !held && !parked &&
+    !crew.active() && !players.some((p) => p.busy || p.lift > 0 || p.lie > 0);
+
+  /** Puts on whatever the visitor is pointing at. @param {number} who */
+  function perform(who) {
+    const scene = asked;
+    asked = "";
+    if (!scene || clock - (shown[scene] ?? -99) < 25 * PACE) return false;
+    if (players.some((q) => q.busy) || crew.active() || stuck) return false;
+    const p = players[who];
+    if (scene === "once") {
+      if (!foresee(who)) return false;
+    } else if (scene === "trophy") {
+      arc = null;
+      parked = { x: inBounds(p.x + p.facing * 13), y: ground - BALL };
+      plan = {
+        who: -1, left: Infinity, at: { ...parked }, touch: "foot", stand: 0, facing: 1,
+        delay: 0, saved: false,
+      };
+      crew.trophy(p);
+    } else if (scene === "rated") {
+      // A perfectly good pass, about to be wasted
+      crew.rate();
+      send(1 - who, players[1 - who].home, "foot", rand(45, 70));
+      special = "bad touch";
+    } else {
+      return false;
+    }
+    shown[scene] = clock;
     return true;
   }
 
-  /** Traps the ball, so they can get the cup out. @param {number} who */
-  function party(who) {
-    if (crew.active() || stuck || players[1 - who].busy) return false;
-    const p = players[who];
-    lastParty = clock;
+  /** Off the shin and away. @param {number} who */
+  function badTouch(who) {
+    const way = towardPartner(who);
     arc = null;
-    parked = { x: inBounds(p.x + p.facing * 13), y: ground - BALL };
-    plan = {
-      who: -1, left: Infinity, at: { ...parked }, touch: "foot", stand: 0, facing: 1,
-      delay: 0, saved: false,
+    ball.vx = way * rand(95, 135);
+    ball.vy = -rand(70, 110);
+    ball.sticky = false;
+    crew.marked(players[who]);
+    planChase(0.25);
+  }
+
+  // ---------- Seeing what's coming ----------
+
+  /** Works out the next few touches exactly, shows them all at once, and then lets them
+   * happen. It doesn't end well, and they know it. @param {number} who */
+  function foresee(who) {
+    const p = players[who];
+    const other = players[1 - who];
+    const way = towardPartner(who);
+    if (Math.abs(other.x - p.x) < width * 0.22) return false;
+
+    /** A flight from one point to another, rising some way above the higher end.
+     * @param {Point} from @param {Point} at @param {number} rise */
+    const flight = (from, at, rise) => {
+      const top = Math.max(BALL + 3, Math.min(from.y, at.y) - rise);
+      const vy = -Math.sqrt(2 * GRAVITY * (from.y - top));
+      const time = -vy / GRAVITY + Math.sqrt((2 * (at.y - top)) / GRAVITY);
+      return { arc: { from: { ...from }, vx: (at.x - from.x) / time, vy, age: 0 }, time };
     };
-    crew.party(p);
+    const stand = { [who]: inBounds(p.x), [1 - who]: inBounds(other.home) };
+    const spot = (/** @type {number} */ n, /** @type {Touch} */ touch) => ({
+      x: stand[n] + CONTACT[touch].x * (n === who ? way : -way),
+      y: ground + CONTACT[touch].y,
+    });
+    /** @type {{by: number, touch: Touch, at: Point, rise: number}[]} */
+    const touches = [
+      { by: who, touch: "foot", at: spot(who, "foot"), rise: 58 },
+      { by: 1 - who, touch: "head", at: spot(1 - who, "head"), rise: 24 },
+      { by: who, touch: "foot", at: spot(who, "foot"), rise: 20 },
+    ];
+    const end = wildKick(touches[2].at, way);
+    if (!end) return false;
+
+    fate = [];
+    /** @type {NonNullable<typeof vision>["rigs"]} */ const rigs = [];
+    /** @type {NonNullable<typeof vision>["paths"]} */ const paths = [];
+    let from = { x: ball.x, y: ball.y };
+    const legs = { [who]: p.leg, [1 - who]: other.leg };
+    touches.forEach((t, n) => {
+      const f = flight(from, t.at, t.rise);
+      const facing = t.by === who ? way : -way;
+      fate.push({
+        arc: f.arc,
+        plan: {
+          who: t.by, left: f.time, at: t.at, touch: t.touch, stand: stand[t.by], facing,
+          delay: 0, saved: false,
+        },
+        wild: null,
+        by: t.by,
+      });
+      if (n > 0) paths.push({ points: trace(f.arc, f.time), alpha: 0, done: false });
+      // Whoever plays it, at the moment they do
+      const rig = createRig(stand[t.by], facing);
+      rig.reset(stand[t.by], facing);
+      for (let k = -50; k <= 0; k++) {
+        rig.update(
+          {
+            x: stand[t.by], ground, lift: 0, facing, look: t.at, pose: "", poseFor: 0, tilt: 0,
+            actions: [{
+              touch: t.touch, at: t.at, t: Math.min(-1e-4, k * STEP),
+              leg: legs[t.by] > 0 ? 1 : 0, power: n === 0 ? 0 : 1, soft: 0, out: null,
+            }],
+            grips: [null, null], plants: [null, null], lie: 0, recline: 0, alert: 0, squat: 0,
+            reach: [null, null],
+          },
+          STEP,
+        );
+      }
+      legs[t.by] = -legs[t.by];
+      rig.remember();
+      rig.inBetween(1);
+      rigs.push({ rig, alpha: 0, done: false });
+      from = { ...t.at };
+    });
+    fate.push({ arc: null, plan: null, wild: { x: end.vx, y: end.vy }, by: who });
+    paths.push({ points: end.path, alpha: 0, done: false });
+    // And what the other one will make of it
+    const oops = createRig(stand[1 - who], -way);
+    oops.reset(stand[1 - who], -way);
+    for (let k = 0; k < 90; k++) {
+      oops.update(
+        {
+          x: stand[1 - who], ground, lift: 0, facing: -way, look: end.path[end.path.length - 1],
+          pose: "oops", poseFor: k * STEP, tilt: 0, actions: [], grips: [null, null],
+          plants: [null, null], lie: 0, recline: 0, alert: 0, squat: 0, reach: [null, null],
+        },
+        STEP,
+      );
+    }
+    oops.remember();
+    oops.inBetween(1);
+    rigs.push({ rig: oops, alpha: 0, done: false });
+
+    vision = {
+      rigs, paths, grown: 0, alpha: 1,
+      ring: { x: clamp((p.x + other.x) / 2, 40, width - 40), y: 27 },
+      ink: Array.from({ length: 48 }, () => Math.random()),
+    };
+    tempo = 1;
+    follow();
     return true;
+  }
+
+  /** Where a flight goes. @param {Arc} a @param {number} time @returns {Point[]} */
+  function trace(a, time) {
+    const points = [];
+    for (let t = 0; t <= time; t += 0.02) {
+      points.push({ x: a.from.x + a.vx * t, y: a.from.y + a.vy * t + (GRAVITY * t * t) / 2 });
+    }
+    return points;
+  }
+
+  /** The next thing that was seen comes true. */
+  function follow() {
+    const next = fate.shift();
+    if (!next) return;
+    if (next.wild) {
+      arc = null;
+      ball.vx = next.wild.x;
+      ball.vy = next.wild.y;
+      ball.sticky = true;
+      nextMishit = clock + rand(120, 240) * PACE;
+      setMood(players[1 - next.by], "oops", 1.6);
+      planChase(0.3);
+      // Even the chase was foreseen: nobody bothers
+      return;
+    }
+    arc = next.arc;
+    plan = next.plan ?? plan;
+  }
+
+  /** @param {number} dt */
+  function dream(dt) {
+    if (!vision) return;
+    const v = vision;
+    const left = fate.length;
+    const waiting = left === 3 && plan.left > 0.2; // the ball still on its way up
+    v.grown = Math.min(1, v.grown + dt / 0.5);
+    // Time nearly stops while it's all there to be seen
+    const want = waiting && v.grown < 1 ? 0.16 : waiting ? 0.22 : 1;
+    tempo += (want - tempo) * (1 - Math.exp(-dt * 7));
+    const passed = 3 - left; // touches that have happened since
+    v.rigs.forEach((g, n) => {
+      if (n < 3 ? passed > n : stuck !== null || (passed > 2 && !players.some((q) => q.mood === "oops"))) {
+        g.done = true;
+      }
+      g.alpha = clamp(g.alpha + (g.done ? -dt / 0.3 : dt / 0.35), 0, 1);
+    });
+    v.paths.forEach((g, n) => {
+      if (passed > n + 1 && (n < 2 || stuck !== null)) g.done = true;
+      g.alpha = clamp(g.alpha + (g.done ? -dt / 0.4 : dt / 0.4), 0, 1);
+    });
+    const watching = waiting ? v.ring : null;
+    for (const q of players) if (!q.busy) q.watch = watching;
+    if (left === 0 && (stuck || arc || held)) v.alpha -= dt / 0.6;
+    if (v.alpha <= 0) endVision();
+  }
+
+  function endVision() {
+    vision = null;
+    fate = [];
+    tempo = 1;
+    for (const q of players) if (!q.busy) q.watch = null;
+  }
+
+  /** The ghosts of what's to come, and a ring of ink they were seen in.
+   * @param {CanvasRenderingContext2D} c */
+  function drawVision(c) {
+    if (!vision) return;
+    const { rigs, paths, ring, grown, alpha, ink } = vision;
+    c.save();
+    c.lineCap = "round";
+    for (const { points, alpha: a } of paths) {
+      c.globalAlpha = a * alpha * 0.42;
+      c.fillStyle = colors.ink;
+      points.forEach((q, n) => {
+        if (n % 2) return;
+        c.beginPath();
+        c.arc(q.x, q.y, 1.1, 0, Math.PI * 2);
+        c.fill();
+      });
+      const end = points[points.length - 1];
+      c.globalAlpha = a * alpha * 0.3;
+      c.beginPath();
+      c.arc(end.x, end.y, BALL, 0, Math.PI * 2);
+      c.fill();
+    }
+    for (const g of rigs) {
+      c.globalAlpha = g.alpha * alpha * 0.3;
+      g.rig.draw(c, { ink: colors.ink, far: colors.ink, bg: colors.bg }, false);
+    }
+    // Brushed round once, thick and thin, with a few drips
+    const seen = grown * grown * (3 - 2 * grown);
+    c.strokeStyle = c.fillStyle = colors.ink;
+    c.globalAlpha = alpha * 0.85;
+    const steps = ink.length;
+    for (let n = 0; n < steps * seen; n++) {
+      const a0 = (n / steps) * Math.PI * 2 - 1.9;
+      const a1 = ((n + 1.15) / steps) * Math.PI * 2 - 1.9;
+      const r = 17 + Math.sin(n * 0.7) * 0.8 + ink[n] * 0.9;
+      c.lineWidth = 1.2 + 3.1 * Math.abs(Math.sin(n * 0.21 + 0.5)) + ink[(n * 7) % steps];
+      c.beginPath();
+      c.arc(ring.x, ring.y, r, a0, a1);
+      c.stroke();
+      if (ink[n] > 0.86) {
+        const out = r + 2 + ink[(n * 3) % steps] * 5;
+        c.beginPath();
+        c.arc(ring.x + Math.cos(a0) * out, ring.y + Math.sin(a0) * out, 0.8 + ink[(n * 5) % steps] * 1.3, 0, 7);
+        c.fill();
+      }
+    }
+    c.restore();
   }
 
   /** The visitor has come back from another tab and caught them having a rest. */
   function caughtSlacking() {
-    if (!playing || opening || !onScreen || stuck || held || parked || special) return;
+    if (!playing || opening || !onScreen || stuck || held || parked || special || vision) return;
     if (crew.active() || players.some((p) => p.busy || p.lift > 0 || p.lie > 0)) return;
     if (performance.now() - lastSlack < 180000) return; // it's only funny now and then
     lastSlack = performance.now();
@@ -328,7 +591,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
 
   /** Every so often, someone goes down after a pass. @param {number} who */
   function maybeInjured(who) {
-    if (clock < nextInjury || calm() || stuck || held || parked || special || crew.active()) return;
+    if (clock < nextInjury || calm() || stuck || held || parked || special || vision || crew.active()) return;
     const p = players[who];
     if (p.busy || p.lift > 0 || plan.who === who) return;
     nextInjury = clock + rand(120, 260) * PACE;
@@ -345,7 +608,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   function injure(i) {
     const p = players[i];
     if (p.busy || p.lift > 0 || p.lie > 0) return;
-    if (players[1 - i].busy || crew.active() || stuck || held || parked || special) return;
+    if (players[1 - i].busy || crew.active() || stuck || held || parked || special || vision) return;
     nextInjury = Math.max(nextInjury, clock + 40 * PACE);
     crew.injure(p);
     if (plan.who !== i) return;
@@ -373,10 +636,19 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     const other = players[1 - who];
     ball = { x: at.x, y: at.y, vx: 0, vy: 0, sticky: false, away: false };
     p.leg = -p.leg;
+    if (fate.length > 0) {
+      follow();
+      return;
+    }
     const kind = special;
     special = "";
+    if (kind === "bad touch") {
+      badTouch(who);
+      return;
+    }
     if (kind === "bicycle") {
       touchesLeft = Math.floor(rand(1, 4));
+      if (overhead) overhead.struck = true;
       send(1 - who, other.home + rand(-10, 10), "chest", rand(26, 40));
       return;
     }
@@ -400,7 +672,13 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
       touchesLeft = Math.floor(rand(1, 4));
     }
 
-    if (clock - cheerAt < 6 * PACE && clock - lastParty > 20 * PACE && party(who)) return;
+    if (overhead && !overhead.struck && who !== overhead.who) {
+      // Up and over, to whoever's asking for it
+      shunner = -1;
+      bicycleKick(overhead.who);
+      return;
+    }
+    if (perform(who)) return;
     if (clock > nextSkill && !calm() && clock - lastHit > 3 && skill(who)) return;
 
     const partnerReady =
@@ -640,6 +918,9 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   function dropSpecials() {
     special = "";
     parked = null;
+    overhead = null;
+    asked = "";
+    endVision();
     crew.endParty();
   }
 
@@ -662,20 +943,20 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     nextMishit = clock + rand(120, 240) * PACE;
   }
 
-  /** A pass that's skied: it goes up off the foot at the sort of speed and angle that
-   * happens to leave it on top of a word, usually by way of another. Nothing steers it
-   * once it's been hit. Returns false if there's no such kick from here.
-   * @param {number} who */
-  function mishit(who) {
-    if (crew.active() || !solid) return false;
-    const way = towardPartner(who);
-    /** @type {{vx: number, vy: number, score: number} | null} */ let best = null;
+  /** A kick that goes up at the sort of speed and angle that happens to leave the ball
+   * on top of a word, usually by way of another. Nothing steers it once it's been hit.
+   * @param {Point} from @param {number} way */
+  function wildKick(from, way) {
+    /** @type {{vx: number, vy: number, score: number, path: Point[]} | null} */ let best = null;
+    if (!solid) return best;
     for (let n = 0; n < 320; n++) {
       const vx = way * rand(35, 330);
       const vy = -rand(490, 640);
-      const b = { x: ball.x, y: ball.y, vx, vy, sticky: true, away: false };
+      const b = { x: from.x, y: from.y, vx, vy, sticky: true, away: false };
       let glances = 0;
-      for (let t = 0; t < 2.6; t += STEP) {
+      /** @type {Point[]} */ const path = [];
+      for (let t = 0, k = 0; t < 2.6; t += STEP, k++) {
+        if (k % 3 === 0) path.push({ x: b.x, y: b.y });
         const was = { vx: b.vx, vy: b.vy };
         const event = fly(b);
         if (b.y <= ceiling + BALL + 0.5 || event === "bounce") break;
@@ -683,11 +964,19 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
         if (jolt > 40) glances++;
         if (event !== "perch") continue;
         // A clip or two on the way looks like luck; more looks like pinball
-        const score = [1, 4, 3][glances] ?? 0.5;
-        if (!best || score + Math.random() > best.score) best = { vx, vy, score };
+        const score = ([1, 4, 3][glances] ?? 0.5) + Math.random();
+        if (!best || score > best.score) best = { vx, vy, score, path: [...path, { x: b.x, y: b.y }] };
         break;
       }
     }
+    return best;
+  }
+
+  /** A pass that's skied. Returns false if there's no such kick from here.
+   * @param {number} who */
+  function mishit(who) {
+    if (crew.active()) return false;
+    const best = wildKick(ball, towardPartner(who));
     if (!best) {
       nextMishit = clock + 4; // try again from somewhere else
       return false;
@@ -733,7 +1022,19 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     setMood,
     nudge,
     words: () => words,
-    /** Whoever is about to play the ball. */
+    inRally: () => arc !== null && !held && !stuck,
+    shun: (p) => {
+      shunner = p ? players.indexOf(p) : -1;
+      if (!p) overhead = null;
+    },
+    overhead: (p) => {
+      overhead = { who: players.indexOf(p), struck: false };
+    },
+    kicked: () => {
+      if (!overhead?.struck) return false;
+      overhead = null;
+      return true;
+    },
     unpark,
     playing: () => (plan.who >= 0 ? players[plan.who] : null),
     /** The climber knocks the ball off the word. */
@@ -964,6 +1265,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     const climbing = crew.onLadder() || players.some((p) => p.plants.some(Boolean));
     if (climbing) crew.draw(ctx);
     crew.drawMedics(ctx, colors);
+    drawVision(ctx);
     for (const i of order) players[i].rig.draw(ctx, colors, players[i].barefoot);
     if (!climbing) crew.draw(ctx);
     if (!climbing) {
@@ -971,7 +1273,8 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
         if (grips[0]) rig.drawGrip(ctx, colors.ink, colors.bg);
       }
     }
-    crew.drawTrophy(ctx);
+    crew.drawProps(ctx);
+    crew.drawRatings(ctx);
     // Off the pitch, the ball is drawn on its own canvas that can go anywhere
     const roaming = held !== null || ball.away;
     sprite.hidden = !roaming;
@@ -1034,7 +1337,9 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   function tick(now) {
     frame = 0;
     if (!running()) return;
-    owed += clamp((now - lastTime) / 1000, 0, 0.05) * PACE;
+    const dt = clamp((now - lastTime) / 1000, 0, 0.05);
+    dream(dt);
+    owed += dt * PACE * tempo;
     lastTime = now;
     while (owed >= STEP) {
       if (owed < STEP * 2) remember();
@@ -1181,6 +1486,9 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     snatched = false;
     special = "";
     parked = null;
+    overhead = null;
+    asked = "";
+    endVision();
     players.forEach((p, i) => {
       const apart = Math.max(70, width * 0.2);
       p.home = width / 2 + (i === 0 ? -apart : apart);
@@ -1407,20 +1715,27 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
 
   // ---------- Start ----------
 
-  // The championship brings out the cup
+  // Some links have something to go with them, if they're pointed at while the ball's
+  // being passed about. Nothing is saved up for later.
   addEventListener("pointerover", (e) => {
     if (e.pointerType === "mouse") notice(e.target);
+  });
+  addEventListener("pointerout", () => {
+    asked = "";
   });
   addEventListener("focusin", (e) => {
     if (e.target instanceof Element && e.target.matches(":focus-visible")) notice(e.target);
   });
+  addEventListener("focusout", () => {
+    asked = "";
+  });
 
   /** @param {EventTarget | null} target */
   function notice(target) {
-    const link = target instanceof Element ? target.closest("a[data-trophy]") : null;
-    if (!link || held) return;
-    cheerAt = clock;
+    const link = target instanceof Element ? target.closest("a[data-scene]") : null;
+    if (!(link instanceof HTMLElement)) return;
     engage();
+    if (inRally()) asked = link.dataset.scene ?? "";
   }
 
   readColors();

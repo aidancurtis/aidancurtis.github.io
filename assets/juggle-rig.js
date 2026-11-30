@@ -10,7 +10,7 @@
 /** @typedef {"foot" | "knee" | "chest" | "head" | "heel"} Touch */
 /** @typedef {"" | "scratch" | "reach" | "windup" | "throw" | "shrug" | "crouch" |
  *   "hips" | "clap" | "cheer" | "ready" | "punch" | "pump" | "duck" | "facepalm" |
- *   "clutch" | "sit" | "dazed" | "flat" | "wave" | "hurt" | "call" | "bicycle" | "hoist" | "oops" | "lounge" | "nudge"} Pose */
+ *   "clutch" | "sit" | "dazed" | "flat" | "wave" | "hurt" | "call" | "bicycle" | "hoist" | "oops" | "lounge" | "nudge" | "hail"} Pose */
 /** `t` is seconds from contact: negative before, positive after. `out` is the ball's
  * velocity off the touch, and `power` is 1 for a full kick. `soft` is 1 when taking the
  * pace off a pass.
@@ -903,6 +903,10 @@ export function createRig(startX, startFacing) {
             ? { f: -11, s: 2, d: 11 }
             : { f: 14 + Math.sin(t * 24) * 3, s: 1, d: 3 };
           rate = 28;
+          break;
+        case "hail": // over here
+          want = i ? { f: 1, s: 2, d: 16 } : { f: 4 + Math.sin(t * 11) * 6, s: 2, d: -15.5 };
+          rate = 20;
           break;
         case "oops":
           want = { f: 0, s: 2.5, d: -8.5 }; // hands on the head
