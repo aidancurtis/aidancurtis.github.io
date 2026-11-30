@@ -10,7 +10,7 @@
 /** @typedef {"foot" | "knee" | "chest" | "head" | "heel"} Touch */
 /** @typedef {"" | "scratch" | "reach" | "windup" | "throw" | "shrug" | "crouch" |
  *   "hips" | "clap" | "cheer" | "ready" | "punch" | "pump" | "duck" | "facepalm" |
- *   "clutch" | "sit" | "dazed" | "flat" | "wave" | "hurt" | "call" | "bicycle" | "hoist" | "oops"} Pose */
+ *   "clutch" | "sit" | "dazed" | "flat" | "wave" | "hurt" | "call" | "bicycle" | "hoist" | "oops" | "lounge" | "nudge"} Pose */
 /** `t` is seconds from contact: negative before, positive after. `out` is the ball's
  * velocity off the touch, and `power` is 1 for a full kick. `soft` is 1 when taking the
  * pace off a pass.
@@ -168,6 +168,16 @@ function spring(x) {
   };
 }
 
+/** Where every joint is. @typedef {ReturnType<typeof newPose>} Skeleton */
+/** @param {number} facing */
+const newPose = (facing) => ({
+  pelvis: { x: 0, y: 0 }, neck: { x: 0, y: 0 }, head: { x: 0, y: 0 },
+  hips: [{ x: 0, y: 0 }, { x: 0, y: 0 }], knees: [{ x: 0, y: 0 }, { x: 0, y: 0 }],
+  ankles: [{ x: 0, y: 0 }, { x: 0, y: 0 }], pitch: [0, 0],
+  shoulders: [{ x: 0, y: 0 }, { x: 0, y: 0 }], elbows: [{ x: 0, y: 0 }, { x: 0, y: 0 }],
+  hands: [{ x: 0, y: 0 }, { x: 0, y: 0 }], turn: facing,
+});
+
 /** @param {number} startX @param {number} startFacing */
 export function createRig(startX, startFacing) {
   const turn = spring(startFacing);
@@ -200,13 +210,7 @@ export function createRig(startX, startFacing) {
   let wasUp = 0;
   let time = Math.random() * 10;
 
-  const joints = {
-    pelvis: { x: 0, y: 0 }, neck: { x: 0, y: 0 }, head: { x: 0, y: 0 },
-    hips: [{ x: 0, y: 0 }, { x: 0, y: 0 }], knees: [{ x: 0, y: 0 }, { x: 0, y: 0 }],
-    ankles: [{ x: 0, y: 0 }, { x: 0, y: 0 }], pitch: [0, 0],
-    shoulders: [{ x: 0, y: 0 }, { x: 0, y: 0 }], elbows: [{ x: 0, y: 0 }, { x: 0, y: 0 }],
-    hands: [{ x: 0, y: 0 }, { x: 0, y: 0 }], turn: startFacing,
-  };
+  const joints = newPose(startFacing);
 
   /** Back to standing at a spot. @param {number} x @param {number} facing */
   function reset(x, facing) {
@@ -286,7 +290,9 @@ export function createRig(startX, startFacing) {
   // When something new takes over, whatever jump it would cause is carried as an
   // offset and bled away, so every change of mind is a smooth one.
   const blend = {
-    key: "",
+    flags: -1,
+    first: 0,
+    second: 0,
     pelvis: { x: 0, y: 0 },
     spine: 0,
     ankles: [{ x: 0, y: 0 }, { x: 0, y: 0 }],
@@ -295,6 +301,11 @@ export function createRig(startX, startFacing) {
     /** @type {null | {pelvis: Point, spine: number, ankles: Point[], pitch: number[],
      *   hands: Point[]}} */
     was: null,
+  };
+  /** What `blend.was` points to, once there's been a step. */
+  const was = {
+    pelvis: { x: 0, y: 0 }, spine: 0, ankles: [{ x: 0, y: 0 }, { x: 0, y: 0 }],
+    pitch: [0, 0], hands: [{ x: 0, y: 0 }, { x: 0, y: 0 }],
   };
 
   /** @param {Input} p @param {number} dt */
@@ -528,12 +539,20 @@ export function createRig(startX, startFacing) {
     }
 
     // ----- Take over smoothly -----
-    const key = [
-      p.actions.map((a) => about(a).id).join(),
-      climbing, p.lift > 0.5, p.lie > 0, p.reach.map(Boolean), p.grips.map(Boolean), p.plants.map(Boolean),
-    ].join("|");
-    const changed = key !== blend.key && blend.was !== null;
-    blend.key = key;
+    let flags = (climbing ? 1 : 0) | (p.lift > 0.5 ? 2 : 0) | (p.lie > 0 ? 4 : 0);
+    for (let i = 0; i < 2; i++) {
+      if (p.reach[i]) flags |= 8 << i;
+      if (p.grips[i]) flags |= 32 << i;
+      if (p.plants[i]) flags |= 128 << i;
+    }
+    const first = p.actions.length > 0 ? about(p.actions[0]).id : 0;
+    const second = p.actions.length > 1 ? about(p.actions[1]).id : 0;
+    const changed =
+      blend.was !== null &&
+      (flags !== blend.flags || first !== blend.first || second !== blend.second);
+    blend.flags = flags;
+    blend.first = first;
+    blend.second = second;
     const ease = Math.exp(-dt * 16);
     const due = act.reduce((m, a) => (a.t < 0 ? Math.max(m, grip(a)) : m), 0);
     const hold = 1 - Math.pow(due, 4);
@@ -875,6 +894,16 @@ export function createRig(startX, startFacing) {
           want = i ? { f: -8, s: 6, d: 13 } : { f: 9, s: 6, d: 10 };
           rate = 20;
           break;
+        case "lounge":
+          want = { f: -4, s: 1, d: -5 - i }; // hands behind the head
+          rate = 16;
+          break;
+        case "nudge":
+          want = i
+            ? { f: -11, s: 2, d: 11 }
+            : { f: 14 + Math.sin(t * 24) * 3, s: 1, d: 3 };
+          rate = 28;
+          break;
         case "oops":
           want = { f: 0, s: 2.5, d: -8.5 }; // hands on the head
           rate = 17;
@@ -962,70 +991,80 @@ export function createRig(startX, startFacing) {
       }
     }
     joints.turn = f;
-    blend.was = {
-      pelvis: { ...pelvis },
-      spine,
-      ankles: joints.ankles.map((a) => ({ ...a })),
-      pitch: [...joints.pitch],
-      hands: joints.hands.map((h) => ({ ...h })),
-    };
+    was.spine = spine;
+    was.pelvis.x = pelvis.x;
+    was.pelvis.y = pelvis.y;
+    for (let i = 0; i < 2; i++) {
+      was.ankles[i].x = joints.ankles[i].x;
+      was.ankles[i].y = joints.ankles[i].y;
+      was.hands[i].x = joints.hands[i].x;
+      was.hands[i].y = joints.hands[i].y;
+      was.pitch[i] = joints.pitch[i];
+    }
+    blend.was = was;
   }
 
   // ---------- In-between frames ----------
 
-  const copy = () => ({
-    pelvis: { ...joints.pelvis }, neck: { ...joints.neck }, head: { ...joints.head },
-    hips: joints.hips.map((p) => ({ ...p })), knees: joints.knees.map((p) => ({ ...p })),
-    ankles: joints.ankles.map((p) => ({ ...p })), pitch: [...joints.pitch],
-    shoulders: joints.shoulders.map((p) => ({ ...p })),
-    elbows: joints.elbows.map((p) => ({ ...p })),
-    hands: joints.hands.map((p) => ({ ...p })), turn: joints.turn,
-  });
-  let before = copy();
-  let view = before;
+  // Written over each time, rather than made afresh, since this runs every frame
+  /** @param {Point} to @param {Point} a @param {Point} b @param {number} k */
+  function mixPoint(to, a, b, k) {
+    to.x = mix(a.x, b.x, k);
+    to.y = mix(a.y, b.y, k);
+  }
+
+  /** Sets `to` to part way between two poses.
+   * @param {Skeleton} to @param {Skeleton} a @param {Skeleton} b @param {number} k */
+  function mixPose(to, a, b, k) {
+    mixPoint(to.pelvis, a.pelvis, b.pelvis, k);
+    mixPoint(to.neck, a.neck, b.neck, k);
+    mixPoint(to.head, a.head, b.head, k);
+    for (let i = 0; i < 2; i++) {
+      mixPoint(to.hips[i], a.hips[i], b.hips[i], k);
+      mixPoint(to.knees[i], a.knees[i], b.knees[i], k);
+      mixPoint(to.ankles[i], a.ankles[i], b.ankles[i], k);
+      mixPoint(to.shoulders[i], a.shoulders[i], b.shoulders[i], k);
+      mixPoint(to.elbows[i], a.elbows[i], b.elbows[i], k);
+      mixPoint(to.hands[i], a.hands[i], b.hands[i], k);
+      to.pitch[i] = mix(a.pitch[i], b.pitch[i], k);
+    }
+    to.turn = mix(a.turn, b.turn, k);
+  }
+
+  const before = newPose(startFacing);
+  const view = newPose(startFacing);
 
   /** Sets what's drawn to part way from the last step to this one. @param {number} k */
   function inBetween(k) {
-    const now = copy();
-    if (Math.hypot(now.pelvis.x - before.pelvis.x, now.pelvis.y - before.pelvis.y) > 25) {
-      view = now;
-      return;
-    }
-    const at = (/** @type {Point} */ a, /** @type {Point} */ b) => ({
-      x: mix(a.x, b.x, k), y: mix(a.y, b.y, k),
-    });
-    const all = (/** @type {Point[]} */ a, /** @type {Point[]} */ b) => a.map((p, i) => at(p, b[i]));
-    view = {
-      pelvis: at(before.pelvis, now.pelvis), neck: at(before.neck, now.neck),
-      head: at(before.head, now.head), hips: all(before.hips, now.hips),
-      knees: all(before.knees, now.knees), ankles: all(before.ankles, now.ankles),
-      pitch: now.pitch.map((p, i) => mix(before.pitch[i], p, k)),
-      shoulders: all(before.shoulders, now.shoulders), elbows: all(before.elbows, now.elbows),
-      hands: all(before.hands, now.hands), turn: mix(before.turn, now.turn, k),
-    };
+    const { pelvis } = joints;
+    const jumped = Math.hypot(pelvis.x - before.pelvis.x, pelvis.y - before.pelvis.y) > 25;
+    mixPose(view, jumped ? joints : before, joints, k);
   }
 
   // ---------- Drawing ----------
 
-  /** @param {CanvasRenderingContext2D} c @param {Point[]} points @param {number} w */
-  function limb(c, points, w) {
+  /** @param {CanvasRenderingContext2D} c @param {number} w
+   * @param {Point} a @param {Point} b @param {Point} [end] */
+  function limb(c, w, a, b, end) {
     c.lineWidth = w;
     c.beginPath();
-    points.forEach((pt, i) => (i ? c.lineTo(pt.x, pt.y) : c.moveTo(pt.x, pt.y)));
+    c.moveTo(a.x, a.y);
+    c.lineTo(b.x, b.y);
+    if (end) c.lineTo(end.x, end.y);
     c.stroke();
   }
 
   /** @param {CanvasRenderingContext2D} c @param {number} i @param {boolean} bare */
   function drawLeg(c, i, bare) {
     const { hips, knees, ankles, pitch, turn: f } = view;
-    limb(c, [hips[i], knees[i], ankles[i]], LEG_WIDTH);
+    limb(c, LEG_WIDTH, hips[i], knees[i], ankles[i]);
     if (bare) return;
     const dir = Math.abs(f) < 0.3 ? (i ? -1 : 1) * 0.4 : f;
     const toe = {
       x: ankles[i].x + Math.cos(pitch[i]) * FOOT * dir,
       y: ankles[i].y - Math.sin(pitch[i]) * FOOT,
     };
-    limb(c, [ankles[i], toe], FOOT_HALF * 2);
+    limb(c, FOOT_HALF * 2, ankles[i], toe);
   }
 
   return {
@@ -1035,7 +1074,7 @@ export function createRig(startX, startFacing) {
     inBetween,
     /** Remembers this step, to draw in between it and the next. */
     remember() {
-      before = copy();
+      mixPose(before, joints, joints, 0);
     },
     /** The pose as drawn. */
     drawn: () => view,
@@ -1050,7 +1089,7 @@ export function createRig(startX, startFacing) {
       c.lineCap = "round";
       c.lineJoin = "round";
       c.strokeStyle = colors.far;
-      limb(c, [shoulders[1], elbows[1], h[1]], ARM_WIDTH);
+      limb(c, ARM_WIDTH, shoulders[1], elbows[1], h[1]);
       drawLeg(c, 1, false);
       c.strokeStyle = c.fillStyle = colors.ink;
       drawLeg(c, 0, bare);
@@ -1060,11 +1099,9 @@ export function createRig(startX, startFacing) {
       const k = w / 2 / len;
       limb(
         c,
-        [
-          { x: pelvis.x + (neck.x - pelvis.x) * 0.12, y: pelvis.y + (neck.y - pelvis.y) * 0.12 },
-          { x: neck.x - (neck.x - pelvis.x) * k, y: neck.y - (neck.y - pelvis.y) * k },
-        ],
         w,
+        { x: pelvis.x + (neck.x - pelvis.x) * 0.12, y: pelvis.y + (neck.y - pelvis.y) * 0.12 },
+        { x: neck.x - (neck.x - pelvis.x) * k, y: neck.y - (neck.y - pelvis.y) * k },
       );
       c.beginPath();
       c.arc(head.x, head.y, HEAD, 0, Math.PI * 2);
@@ -1076,13 +1113,12 @@ export function createRig(startX, startFacing) {
      * @param {CanvasRenderingContext2D} c @param {string} color @param {string} gap */
     drawGrip(c, color, gap) {
       const { shoulders, elbows, hands: h } = view;
-      const arm = [shoulders[0], elbows[0], h[0]];
       c.lineCap = "round";
       c.lineJoin = "round";
       c.strokeStyle = gap;
-      limb(c, arm, ARM_WIDTH + 1.6);
+      limb(c, ARM_WIDTH + 1.6, shoulders[0], elbows[0], h[0]);
       c.strokeStyle = color;
-      limb(c, arm, ARM_WIDTH);
+      limb(c, ARM_WIDTH, shoulders[0], elbows[0], h[0]);
     },
   };
 }

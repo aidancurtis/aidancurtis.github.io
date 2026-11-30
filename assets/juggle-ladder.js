@@ -1290,17 +1290,31 @@ export function createCrew(world) {
       acts.push(script);
     },
 
+    /** The visitor is back, sooner than expected.
+     * @param {P} p has the ball at their feet */
+    slack(p) {
+      const other = players[0] === p ? players[1] : players[0];
+      p.busy = other.busy = true;
+      moves.lounge(p, other);
+      const script = moves.caught(p, other);
+      partying = { p, other, script };
+      acts.push(script);
+    },
+
     /** The visitor has taken the ball: back to work, though the cup goes back first. */
     endParty() {
       if (!partying) return;
       const { p, other, script } = partying;
       partying = null;
-      p.squat = 0;
+      for (const q of [p, other]) {
+        q.squat = 0;
+        q.reach = [null, null];
+        q.watch = null;
+      }
       acts = acts.filter((s) => s !== script);
       p.busy = false;
       pose(p, "");
       if (moves.holder()) {
-        other.squat = 0;
         acts.push(moves.takeBack(other, p));
       } else {
         other.busy = false;

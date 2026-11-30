@@ -176,8 +176,81 @@ export function createMoves(stage) {
     other.busy = false;
   }
 
+  /** One leg up over the other knee. @param {P} p @param {number} wag of the foot */
+  function crossLegs(p, wag) {
+    p.reach = [{ x: p.x + p.facing * 8, y: stage.ground() - 14.5, pitch: 0.75 + wag }, null];
+  }
+
+  /** Not expecting anyone: one flat out, the other sitting by the ball.
+   * @param {P} p has the ball @param {P} other */
+  function lounge(p, other) {
+    for (const q of [p, other]) {
+      letGo(q);
+      q.goal = q.x;
+      q.pace = 0;
+      q.lie = 1;
+      q.squat = q.tilt = q.lift = 0;
+    }
+    face(p, other.x);
+    face(other, p.x);
+    p.recline = 0.42;
+    other.recline = 1.36;
+    pose(p, "sit");
+    pose(other, "lounge");
+    crossLegs(other, 0);
+  }
+
+  /** Caught: up in a scramble, then as if nothing had happened.
+   * @param {P} p has the ball @param {P} other @returns {Script} */
+  function* caught(p, other) {
+    const sky = { x: other.x, y: -300 };
+    other.watch = sky;
+    p.watch = { x: other.x, y: stage.ground() - 10 };
+    // One foot going, in time to something
+    yield* over(1.1, (k) => {
+      crossLegs(other, Math.sin(k * 19) * 0.22);
+      p.recline = 0.42 + Math.sin(k * 7) * 0.03;
+    });
+    // The one sitting up notices first
+    p.watch = { x: stage.width() / 2, y: -120 };
+    yield* over(0.14, (k) => (p.recline = 0.42 - 0.34 * ease(k)));
+    yield* wait(0.3);
+    p.watch = { ...other.rig.joints.head };
+    pose(p, "nudge");
+    yield* wait(0.32);
+    // Then the other, all at once
+    other.watch = { x: stage.width() / 2, y: -120 };
+    pose(other, "sit");
+    yield* over(0.13, (k) => {
+      other.recline = 1.36 - 1.1 * ease(k);
+      other.reach = [null, null];
+    });
+    pose(p, "");
+    yield* together(
+      getUp(p, 0.3),
+      (function* () {
+        yield* wait(0.1);
+        pose(other, "");
+        yield* getUp(other, 0.3);
+      })(),
+    );
+    // Nothing to see here
+    p.watch = other.watch = sky;
+    pose(p, "hips");
+    yield* wait(0.08);
+    pose(other, "hips");
+    yield* wait(0.65);
+    p.watch = other.watch = null;
+    pose(p, "");
+    pose(other, "");
+    p.busy = other.busy = false;
+    stage.unpark(p);
+  }
+
   return {
     bicycle,
+    lounge,
+    caught,
     party,
     takeBack,
     /** @returns {P | null} */

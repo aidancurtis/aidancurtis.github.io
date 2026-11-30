@@ -273,12 +273,51 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     return true;
   }
 
-  /** Flicks the waiting ball up and plays on. @param {Player} p */
+  /** The visitor has come back from another tab and caught them having a rest. */
+  function caughtSlacking() {
+    if (!playing || opening || !onScreen || stuck || held || parked || special) return;
+    if (crew.active() || players.some((p) => p.busy || p.lift > 0 || p.lie > 0)) return;
+    const who = Math.random() < 0.5 ? 0 : 1;
+    const p = players[who];
+    for (const [i, q] of players.entries()) {
+      q.x = q.home;
+      q.facing = i === 0 ? 1 : -1;
+      q.rig.reset(q.x, q.facing);
+      setMood(q, "", 0);
+    }
+    arc = null;
+    snatched = false;
+    parked = { x: inBounds(p.x + p.facing * 25), y: ground - BALL };
+    ball = { ...parked, vx: 0, vy: 0, sticky: false, away: false };
+    plan = {
+      who: -1, left: Infinity, at: { ...parked }, touch: "foot", stand: 0, facing: 1,
+      delay: 0, saved: false,
+    };
+    crew.slack(p);
+    // Already settled when the page is seen again
+    for (let i = 0; i < 60; i++) players.forEach((q, n) => movePlayer(q, n));
+    remember();
+    draw();
+  }
+
+  /** Steps up to the waiting ball and scoops it into play. @param {Player} p */
   function unpark(p) {
     if (!parked) return;
     parked = null;
-    touchesLeft = 2;
-    send(players.indexOf(p), p.x, "foot", 34);
+    scoop(players.indexOf(p), 0.36);
+  }
+
+  /** Gets the ball up off the ground. @param {number} who @param {number} least seconds */
+  function scoop(who, least) {
+    const p = players[who];
+    const facing = Math.sign(ball.x - p.x) || p.facing;
+    const stand = ball.x - facing * 14;
+    arc = null;
+    plan = {
+      who, left: Math.max(least, Math.abs(stand - p.x) / (RUN * 0.75) + 0.2),
+      at: { x: ball.x, y: ball.y }, touch: "foot", stand, facing, delay: 0, saved: false,
+    };
+    special = "kickoff";
   }
 
   /** Puts the ball on the ground in the middle, to start from. */
@@ -294,15 +333,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   /** One of them runs up and scoops it into play. */
   function kickOff() {
     opening = false;
-    const who = Math.random() < 0.5 ? 0 : 1;
-    const p = players[who];
-    const facing = Math.sign(ball.x - p.x) || 1;
-    const stand = ball.x - facing * 14;
-    plan = {
-      who, left: Math.abs(stand - p.x) / (RUN * 0.75) + 0.2, at: { x: ball.x, y: ball.y },
-      touch: "foot", stand, facing, delay: 0, saved: false,
-    };
-    special = "kickoff";
+    scoop(Math.random() < 0.5 ? 0 : 1, 0);
   }
 
   /** Every so often, someone goes down after a pass. @param {number} who */
@@ -1009,12 +1040,19 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   const running = () => playing && !opening && (onScreen || held !== null || ball.away);
 
   // The simulation runs at its own rate, so frames are drawn part way between steps
-  let wasBall = { x: 0, y: 0 };
-  let wasWords = /** @type {{x: number, y: number, turn: number}[]} */ ([]);
+  const wasBall = { x: 0, y: 0 };
+  const wasWords = /** @type {{x: number, y: number, turn: number}[]} */ ([]);
 
   function remember() {
-    wasBall = { x: ball.x, y: ball.y };
-    wasWords = words.map((w) => ({ x: w.x, y: w.y, turn: w.turn }));
+    wasBall.x = ball.x;
+    wasBall.y = ball.y;
+    wasWords.length = Math.min(wasWords.length, words.length);
+    words.forEach((w, i) => {
+      const was = (wasWords[i] ??= { x: 0, y: 0, turn: 0 });
+      was.x = w.x;
+      was.y = w.y;
+      was.turn = w.turn;
+    });
     for (const p of players) p.rig.remember();
     crew.remember();
   }
@@ -1372,6 +1410,17 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     if (!playing) release(Infinity);
     opening = false;
     wake();
+  });
+
+  let leftAt = Infinity;
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      leftAt = performance.now();
+      release(Infinity); // not left holding the ball
+      return;
+    }
+    if (performance.now() - leftAt > 4000) caughtSlacking();
+    leftAt = Infinity;
   });
 
   darkMode.addEventListener("change", () => {

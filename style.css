@@ -74,6 +74,11 @@ html {
   background-color: var(--bg);
   margin: 0;
   padding: 0;
+  scrollbar-width: none; /* pages still scroll, just without the bar */
+}
+
+html::-webkit-scrollbar {
+  display: none;
 }
 
 body {
