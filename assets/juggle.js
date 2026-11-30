@@ -1,30 +1,25 @@
 // @ts-check
 import { createCrew } from "./juggle-ladder.js";
+import { BICYCLE } from "./juggle-moves.js";
 import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
 
 /* Two players juggling and volleying a soccer ball in the .pitch element.
-   Block the ball with the cursor, swipe through it, or click it, and they have to
-   go and get it.
+   Drag the ball away and they have to go and get it.
 
    The ball is either in a "rally" (a planned arc to the next touch) or "loose"
-   (simulated, after the visitor hits it). A loose ball is simulated ahead to find
+   (simulated, after the visitor has thrown it). A loose ball is simulated ahead to find
    who can reach it first, and where. The words in the links row above are solid:
-   the ball can bounce off them, or land on one and get stuck. The ball can also be
-   picked up and dragged anywhere on the page. */
+   the ball can bounce off them, or land on one and get stuck. */
 (() => {
   const PACE = 0.7; // 1 is real time; lower is slower
   const STEP = 1 / 120; // seconds per simulation step
   const GRAVITY = 900; // px per second squared
   const RUN = 290; // top speed, px per second
   const EDGE = 16; // how close players get to the sides
-  const BLOCK = 20; // radius around the cursor that blocks the ball
-  const HANDS_OFF = 2500; // ms the cursor can't touch the ball after letting go of it
-  const FORGOTTEN = 8000; // ms before a cursor left lying there stops blocking
   const MAX_HIT = 640; // fastest the visitor can hit the ball
-  const STORAGE_KEY = "juggle";
 
   /** @typedef {import("./juggle-rig.js").Touch} Touch */
-  /** @typedef {"" | "clap"} Mood */
+  /** @typedef {"" | "clap" | "oops"} Mood */
   /** @typedef {{x: number, y: number}} Point */
   const RUN_OFF = 110; // speed at which a ball rolls off the top of a word
   /** The exact extent of a word's ink. `rest` gives the height at which the ball
@@ -32,7 +27,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
    * @typedef {{left: number, right: number, top: number, bottom: number,
    *   rest: (x: number) => number, link: HTMLElement | null, x: number, y: number,
    *   turn: number, vx: number, vy: number, spin: number}} Word */
-  /** A letter the ball can rest on. @typedef {{x: number, y: number, word: Word}} Perch */
+  /** Where the ball has come to rest. @typedef {{x: number, y: number, word: Word}} Perch */
   /** `sticky` is whether landing on a word leaves it stuck there.
    * `away` is true while it's outside the pitch, on its way back after a drag.
    * @typedef {{x: number, y: number, vx: number, vy: number, sticky: boolean,
@@ -41,7 +36,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
    *   moodFor: number, look: Point, goal: number, pace: number,
    *   lift: number, pose: import("./juggle-rig.js").Pose, poseFor: number,
    *   tilt: number, hop: number, barefoot: boolean, busy: boolean, lie: number, recline: number, squat: number,
-   *   watch: Point | null, grips: (Point | null)[],
+   *   reach: ({x: number, y: number, pitch: number} | null)[], watch: Point | null, grips: (Point | null)[],
    *   plants: (Point | null)[], rig: ReturnType<typeof createRig>}} Player */
   /** The next touch: who, when, and where.
    * @typedef {{who: number, left: number, at: Point, touch: Touch, stand: number,
@@ -54,10 +49,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   if (!pitch || !ctx) return;
 
   canvas.setAttribute("aria-hidden", "true");
-  const toggle = document.createElement("button");
-  toggle.type = "button";
-  toggle.className = "pitch-toggle";
-  pitch.append(canvas, toggle);
+  pitch.append(canvas);
 
   const sprite = document.createElement("canvas");
   const spriteCtx = sprite.getContext("2d");
@@ -71,13 +63,8 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const darkMode = matchMedia("(prefers-color-scheme: dark)");
 
+  // Anyone who has asked for less motion gets a still scene
   let playing = !reducedMotion.matches;
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) playing = saved === "on";
-  } catch {
-    // Storage blocked: keep the default
-  }
 
   let width = 0;
   let height = 0;
@@ -88,18 +75,26 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   let ceiling = 0; // highest the ball can go; negative, above the pitch
   let headroom = 0; // how far the canvas extends above the pitch
   /** @type {Word[]} */ let words = [];
-  /** @type {Perch[]} */ let perches = [];
   let solid = true; // false when the words leave no gaps
   /** @type {Perch | null} */ let stuck = null;
-  /** Where a deliberately high kick is heading. @type {Perch | null} */
-  let aimed = null;
-  let nextHighKick = 25 * PACE;
-  let lastScene = -99;
+  let nextMishit = 25 * PACE;
   /** Where the visitor is holding the ball, in window coordinates.
    * @type {Point | null} */
   let held = null;
   let grabbedClock = 0;
   let nextInjury = 40 * PACE;
+  let nextSkill = 22 * PACE;
+  let lastSkill = "";
+  /** A kick that isn't an ordinary touch. @type {"" | "bicycle" | "over" | "kickoff"} */
+  let special = "";
+  /** The ball, waiting on the ground. @type {Point | null} */
+  let parked = null;
+  /** A link the visitor is interested in, and when. @type {{word: Word, at: number} | null} */
+  let wanted = null;
+  let lastTap = -99;
+  let cheerAt = -99; // when the championship was last asked about
+  let lastParty = -99;
+  let opening = playing; // waiting to kick off
   let snatched = false; // just kicked out of the visitor's hand
   /** @type {Ball} */ let ball = {
     x: 0, y: 0, vx: 0, vy: 0, sticky: false, away: false,
@@ -112,14 +107,13 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     who: -1, touch: /** @type {Touch} */ ("foot"), at: { x: 0, y: 0 }, time: -9,
     power: 0, soft: 0, out: /** @type {Point | null} */ (null),
   };
-  /** @type {number[]} */ let hits = []; // times of recent hits by the visitor
-  /** @type {Point | null} */ let pointer = null;
+  /** @type {number[]} */ let hits = []; // times the visitor has recently thrown the ball
 
   /** @param {number} facing @returns {Player} */
   const newPlayer = (facing) => ({
     home: 0, x: 0, facing, leg: 1, mood: "", moodFor: 0, look: { x: 0, y: 0 },
     goal: 0, pace: 0, lift: 0, pose: "", poseFor: 0, tilt: 0, hop: 0,
-    barefoot: false, busy: false, lie: 0, recline: 0, squat: 0, watch: null, grips: [null, null], plants: [null, null],
+    barefoot: false, busy: false, lie: 0, recline: 0, squat: 0, reach: [null, null], watch: null, grips: [null, null], plants: [null, null],
     rig: createRig(0, facing),
   });
   const players = [newPlayer(1), newPlayer(-1)];
@@ -162,7 +156,17 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   function send(who, stand, touch, rise) {
     const facing = towardPartner(who);
     const from = { x: ball.x, y: ball.y };
-    const x = inBounds(stand);
+    let x = inBounds(stand);
+    if (touch === "head" || touch === "chest") {
+      // Not if it would reach them from behind
+      const ahead = (from.x - (x + CONTACT[touch].x * facing)) * facing;
+      if (ahead < -24) touch = "foot";
+    }
+    if (last.who === who && last.touch === "head" && clock - last.time < STEP) {
+      // Off the forehead it can't come back over them
+      const forward = (x + CONTACT[touch].x * facing - from.x) * plan.facing;
+      if (forward < 2) x = inBounds(x + plan.facing * (6 - forward));
+    }
     const at = {
       // Never quite the same spot twice
       x: clamp(x + CONTACT[touch].x * facing + rand(-1.3, 1.3), BALL + 1, width - BALL - 1),
@@ -190,9 +194,120 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     if (arc) last.out = { x: arc.vx, y: arc.vy };
   }
 
+  /** Sends the ball right over a player's own head. @param {number} who @param {Touch} touch */
+  function lob(who, touch) {
+    const top = Math.min(ball.y, ground + CONTACT[touch].y);
+    send(who, players[who].x, touch, top - (ground - 74));
+  }
+
+  /** Something out of the ordinary, if there's the room. @param {number} who */
+  function skill(who) {
+    const p = players[who];
+    const other = players[1 - who];
+    const clear =
+      plan.touch === "foot" && arc && !other.busy && !crew.active() && !stuck &&
+      Math.abs(other.x - p.x) > width * 0.22 && Math.abs(other.x - other.home) < 60;
+    if (!clear) return false;
+    const which = lastSkill === "bicycle" ? "over" : "bicycle";
+    lastSkill = which;
+    nextSkill = clock + rand(40, 60) * PACE;
+    const facing = towardPartner(who);
+    if (which === "over") {
+      // Rainbow: up over the head, back over with the heel
+      special = "over";
+      lob(who, "heel");
+      return true;
+    }
+    // Facing away from the partner, so it goes over the head towards them
+    const at = { x: p.x - facing * BICYCLE.x, y: ground + BICYCLE.y };
+    const top = at.y - 18;
+    const vy = -Math.sqrt(2 * GRAVITY * (ball.y - top));
+    const time = -vy / GRAVITY + Math.sqrt((2 * (at.y - top)) / GRAVITY);
+    arc = { from: { x: ball.x, y: ball.y }, vx: (at.x - ball.x) / time, vy, age: 0 };
+    plan = {
+      who, left: time, at, touch: "foot", stand: p.x, facing: -facing, delay: 0, saved: false,
+    };
+    special = "bicycle";
+    const mine = plan;
+    crew.bicycle(p, at, () => (plan === mine ? plan.left : 0), -facing);
+    return true;
+  }
+
+  /** Plays the ball up against the underside of a word. Returns false if there's
+   * no clear way to it. @param {Word} word */
+  function tapWord(word) {
+    if (crew.active() || clock - lastTap < 3 * PACE) return false;
+    const y = word.bottom + BALL + 0.5;
+    const middle = (word.left + word.right) / 2;
+    for (const x of [middle, middle - 8, middle + 8]) {
+      const speed = 230; // still rising hard when it gets there
+      const vy = Math.sqrt(speed * speed + 2 * GRAVITY * (ball.y - y));
+      const time = (vy - speed) / GRAVITY;
+      const vx = (x - ball.x) / time;
+      if (Math.abs(vx) > 620 || !clearPath(ball.x, ball.y, vx, -vy, time)) continue;
+      wanted = null;
+      lastTap = clock;
+      arc = null;
+      ball.vx = vx;
+      ball.vy = -vy;
+      ball.sticky = false;
+      last.out = { x: vx, y: -vy };
+      planChase(0.25);
+      return true;
+    }
+    return false;
+  }
+
+  /** Traps the ball, so they can get the cup out. @param {number} who */
+  function party(who) {
+    if (crew.active() || stuck || players[1 - who].busy) return false;
+    const p = players[who];
+    lastParty = clock;
+    arc = null;
+    parked = { x: inBounds(p.x + p.facing * 13), y: ground - BALL };
+    plan = {
+      who: -1, left: Infinity, at: { ...parked }, touch: "foot", stand: 0, facing: 1,
+      delay: 0, saved: false,
+    };
+    crew.party(p);
+    return true;
+  }
+
+  /** Flicks the waiting ball up and plays on. @param {Player} p */
+  function unpark(p) {
+    if (!parked) return;
+    parked = null;
+    touchesLeft = 2;
+    send(players.indexOf(p), p.x, "foot", 34);
+  }
+
+  /** Puts the ball on the ground in the middle, to start from. */
+  function placeBall() {
+    ball = { x: width / 2, y: ground - BALL, vx: 0, vy: 0, sticky: false, away: false };
+    arc = null;
+    plan = {
+      who: -1, left: Infinity, at: { x: ball.x, y: ball.y }, touch: "foot", stand: 0,
+      facing: 1, delay: 0, saved: false,
+    };
+  }
+
+  /** One of them runs up and scoops it into play. */
+  function kickOff() {
+    opening = false;
+    const who = Math.random() < 0.5 ? 0 : 1;
+    const p = players[who];
+    const facing = Math.sign(ball.x - p.x) || 1;
+    const stand = ball.x - facing * 14;
+    plan = {
+      who, left: Math.abs(stand - p.x) / (RUN * 0.75) + 0.2, at: { x: ball.x, y: ball.y },
+      touch: "foot", stand, facing, delay: 0, saved: false,
+    };
+    special = "kickoff";
+  }
+
   /** Every so often, someone goes down after a pass. @param {number} who */
   function maybeInjured(who) {
-    if (clock < nextInjury || stuck || aimed || held || crew.active()) return;
+    if (clock < nextInjury || stuck || held || parked || special || crew.active()) return;
     const p = players[who];
     if (p.busy || p.lift > 0 || plan.who === who) return;
     nextInjury = clock + rand(60, 130) * PACE;
@@ -209,7 +324,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   function injure(i) {
     const p = players[i];
     if (p.busy || p.lift > 0 || p.lie > 0) return;
-    if (players[1 - i].busy || crew.active() || stuck || aimed || held) return;
+    if (players[1 - i].busy || crew.active() || stuck || held || parked || special) return;
     nextInjury = Math.max(nextInjury, clock + 40 * PACE);
     crew.injure(p);
     if (plan.who !== i) return;
@@ -226,7 +341,10 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
 
   /** Whether a player is about to hit the ball a long way. @param {number} who */
   const windUp = (who) =>
-    plan.who === who && plan.touch === "foot" && arc && touchesLeft <= 0 ? 1 : 0;
+    plan.who === who && (plan.touch === "foot" || plan.touch === "head") && arc &&
+    touchesLeft <= 0 && special === ""
+      ? 1
+      : 0;
 
   function play() {
     const { who, touch, at, saved } = plan;
@@ -234,6 +352,25 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     const other = players[1 - who];
     ball = { x: at.x, y: at.y, vx: 0, vy: 0, sticky: false, away: false };
     p.leg = -p.leg;
+    const kind = special;
+    special = "";
+    if (kind === "bicycle") {
+      touchesLeft = Math.floor(rand(1, 4));
+      send(1 - who, other.home + rand(-10, 10), "chest", rand(26, 40));
+      return;
+    }
+    if (kind === "kickoff") {
+      // Scooped up off the ground, and away they go
+      touchesLeft = 3;
+      send(who, p.x, "foot", 30);
+      return;
+    }
+    if (kind === "over") {
+      // It was behind them, and the heel has sent it back over
+      lob(who, "foot");
+      touchesLeft = Math.max(1, touchesLeft);
+      return;
+    }
     if (!arc) {
       // Just won a loose ball back
       if (hits.length >= 2) celebrate(who);
@@ -242,24 +379,36 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
       touchesLeft = Math.floor(rand(1, 4));
     }
 
-    if (clock > nextHighKick && clock - lastHit > 4 && !other.busy && kickHigh()) return;
+    if (clock - cheerAt < 6 * PACE && clock - lastParty > 20 * PACE && party(who)) return;
+    if (wanted && touch === "foot" && clock - wanted.at < 4 * PACE && tapWord(wanted.word)) return;
+    if (clock > nextSkill && clock - lastHit > 3 && skill(who)) return;
 
     const partnerReady =
       !other.busy &&
       Math.abs(other.x - other.home) < 90 && Math.abs(other.x - p.x) > width * 0.22;
     if (touchesLeft <= 0 && partnerReady && other.mood === "") {
+      // Now and then one is hit all wrong
+      if (clock > nextMishit && clock - lastHit > 4 && touch === "foot" && mishit(who)) return;
       // Sometimes the partner will volley it straight back
       touchesLeft = Math.random() < 0.3 ? 0 : Math.floor(rand(1, 5));
       const next = touchesLeft === 0 ? "foot" : firstTouch();
-      send(1 - who, other.home + rand(-16, 16), next, rand(45, 95));
+      // A header goes flat and forward; a kick can be floated
+      const rise = touch === "head" ? rand(10, 26) : rand(45, 95);
+      send(1 - who, other.home + rand(-16, 16), next, rise);
       return;
     }
     touchesLeft = Math.max(0, touchesLeft - 1);
     // Off the chest it drops to the feet
     const trapped = touch === "chest";
-    const next =
+    /** @type {Touch} */
+    let next =
       trapped ? "foot" : touchesLeft === 0 ? (Math.random() < 0.8 ? "foot" : "head") : randomTouch();
-    const drift = clamp(p.home - p.x, -26, 26) + rand(-3, 3);
+    let drift = clamp(p.home - p.x, -26, 26) + rand(-3, 3);
+    if (touch === "head") {
+      // Off the forehead it can only go up and forward
+      if (next === "knee") next = "foot";
+      drift = Math.abs(drift) * towardPartner(who) * 0.5;
+    }
     if (trapped) send(who, p.x, "foot", 7);
     else {
       // Low and quick off the foot, higher when it's going to the head
@@ -283,14 +432,25 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
       if (least <= 0) continue;
       if (!solid) {
         // Words too close together to pass between: only ever land on top
-        if (b.sticky && b.vy > 0 && overTop < 8) return true;
+        if (b.sticky && b.vy > 0 && overTop < 8 && Math.abs(b.vx) < 90) return true;
         continue;
       }
-      if (b === ball) nudge(w, b, b.vx * 0.35, b.vy * 0.55);
+      if (b === ball && Math.abs(b.vy) + Math.abs(b.vx) > 60) nudge(w, b, b.vx * 0.35, b.vy * 0.55);
       if (least === overTop) {
         b.y = w.top - BALL;
         if (b.vy <= 0) continue;
-        if (b.sticky && b.vy < 230 && Math.abs(b.vx) < 270) return true;
+        if (b.sticky) {
+          if (b.vy > 46) {
+            // A couple of bounces, each smaller, scrubbing off speed
+            b.vy *= -0.36;
+            b.vx *= 0.5;
+          } else {
+            b.vy = 0;
+            b.vx *= 1 - 5 * STEP;
+            if (Math.abs(b.vx) < 12) return true;
+          }
+          continue;
+        }
         b.vy *= -0.4;
         // Roll off the nearer end
         const out = Math.sign(b.vx) || (b.x < (w.left + w.right) / 2 ? -1 : 1);
@@ -402,7 +562,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   function planChase(delay) {
     const b = { ...ball };
     let bounced = false;
-    const settle = 6; // seconds to look ahead; the ball is always reachable by then
+    const settle = players.every((p) => p.busy) ? 0 : 6; // seconds to look ahead
     for (let t = STEP; t < settle; t += STEP) {
       const event = fly(b);
       if (event === "perch") {
@@ -431,6 +591,11 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
           facing = -ahead;
           stand = inBounds(b.x - CONTACT[touch].x * facing);
         }
+        // Nobody heads or chests a ball from behind, or heads it back over themselves
+        if (touch === "head" || touch === "chest") {
+          if (b.vx * facing > 40) continue;
+          if (touch === "head" && facing !== towardPartner(who)) continue;
+        }
         const run = Math.abs(stand - p.x);
         if (run > hustle() * (t - delay - 0.08) || run >= bestRun) continue;
         bestRun = run;
@@ -444,36 +609,18 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
         return;
       }
     }
-    // Not expected, but never leave the players without something to do
-    let who = Math.abs(players[0].x - b.x) < Math.abs(players[1].x - b.x) ? 0 : 1;
-    if (players[who].busy) who = 1 - who;
+    // Nobody can get to it as things stand, so look again shortly
     plan = {
-      who, left: settle, at: { x: b.x, y: b.y }, touch: "foot",
-      stand: inBounds(b.x), facing: players[who].facing, delay, saved: false,
+      who: -1, left: 0.3, at: { x: b.x, y: b.y }, touch: "foot", stand: 0, facing: 1,
+      delay: 0, saved: false,
     };
   }
 
-  /** The visitor hits the ball. @param {number} vx @param {number} vy */
-  function hit(vx, vy) {
-    const speed = Math.hypot(vx, vy);
-    const scale = speed > MAX_HIT ? MAX_HIT / speed : 1;
-    const rescued = stuck !== null;
-    arc = null;
-    aimed = null;
-    snatched = false;
-    ball.vx = vx * scale;
-    ball.vy = vy * scale;
-    ball.sticky = !rescued && !crew.active() && clock - lastScene > 15 * PACE;
-    if (rescued) {
-      freeBall();
-      for (const p of players) setMood(p, "", 0);
-      planChase(Math.max(0.6, crew.rescue()));
-      return;
-    }
-    hits = hits.filter((t) => clock - t < 12);
-    hits.push(clock);
-    for (const p of players) setMood(p, "", 0);
-    planChase(Math.max(0.12, crew.settling()));
+  /** The visitor has the ball now, whatever they were up to with it. */
+  function dropSpecials() {
+    special = "";
+    parked = null;
+    crew.endParty();
   }
 
   /** The longer the visitor keeps the ball from them, the harder they run. */
@@ -492,34 +639,47 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
 
   function freeBall() {
     stuck = null;
-    lastScene = clock;
-    nextHighKick = clock + rand(60, 120) * PACE;
+    nextMishit = clock + rand(60, 120) * PACE;
   }
 
-  /** Kicks the ball up through a gap so that it lands on a word. Returns false if
-   * there's no clean way up from here. */
-  function kickHigh() {
-    const options = [...perches].sort(() => Math.random() - 0.5);
-    for (const perch of options) {
-      const to = { x: perch.x, y: perch.word.top - BALL };
-      for (const over of [12, 20, 28, 36, 8]) {
-        const top = to.y - over;
-        if (top < ceiling + BALL) continue;
-        const vy = -Math.sqrt(2 * GRAVITY * (ball.y - top));
-        const time = -vy / GRAVITY + Math.sqrt((2 * over) / GRAVITY);
-        const vx = (to.x - ball.x) / time;
-        if (solid && !clearPath(ball.x, ball.y, vx, vy, time)) continue;
-        arc = { from: { x: ball.x, y: ball.y }, vx, vy, age: 0 };
-        aimed = perch;
-        plan = {
-          who: -1, left: time, at: to, touch: "foot", stand: 0, facing: 1,
-          delay: 0, saved: false,
-        };
-        return true;
+  /** A pass that's skied: it goes up off the foot at the sort of speed and angle that
+   * happens to leave it on top of a word, usually by way of another. Nothing steers it
+   * once it's been hit. Returns false if there's no such kick from here.
+   * @param {number} who */
+  function mishit(who) {
+    if (crew.active() || !solid) return false;
+    const way = towardPartner(who);
+    /** @type {{vx: number, vy: number, score: number} | null} */ let best = null;
+    for (let n = 0; n < 320; n++) {
+      const vx = way * rand(35, 330);
+      const vy = -rand(490, 640);
+      const b = { x: ball.x, y: ball.y, vx, vy, sticky: true, away: false };
+      let glances = 0;
+      for (let t = 0; t < 2.6; t += STEP) {
+        const was = { vx: b.vx, vy: b.vy };
+        const event = fly(b);
+        if (b.y <= ceiling + BALL + 0.5 || event === "bounce") break;
+        const jolt = Math.abs(b.vx - was.vx) + Math.abs(b.vy - was.vy - GRAVITY * STEP);
+        if (jolt > 40) glances++;
+        if (event !== "perch") continue;
+        // A clip or two on the way looks like luck; more looks like pinball
+        const score = [1, 4, 3][glances] ?? 0.5;
+        if (!best || score + Math.random() > best.score) best = { vx, vy, score };
+        break;
       }
     }
-    nextHighKick = clock + 3; // try again from somewhere else
-    return false;
+    if (!best) {
+      nextMishit = clock + 4; // try again from somewhere else
+      return false;
+    }
+    nextMishit = clock + rand(60, 120) * PACE;
+    arc = null;
+    ball.vx = best.vx;
+    ball.vy = best.vy;
+    ball.sticky = true;
+    setMood(players[who], "oops", 1.5);
+    planChase(0.2);
+    return true;
   }
 
   /** @param {number} x @param {number} y @param {number} vx @param {number} vy
@@ -540,21 +700,14 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
 
   /** The ball has landed on a word. */
   function getStuck() {
-    const wasAimed = aimed !== null; // otherwise the landing has already shaken it
-    if (aimed) {
-      stuck = aimed;
-    } else {
-      const word = words.reduce((a, b) => {
-        const off = (/** @type {Word} */ w) =>
-          Math.max(w.left - ball.x, ball.x - w.right, 0) + Math.abs(w.top - ball.y) / 10;
-        return off(b) < off(a) ? b : a;
-      });
-      const x = clamp(ball.x, word.left + 1, word.right - 1);
-      stuck = { x, y: word.rest(x), word };
-    }
-    aimed = null;
+    const word = words.reduce((a, b) => {
+      const off = (/** @type {Word} */ w) =>
+        Math.max(w.left - ball.x, ball.x - w.right, 0) + Math.abs(w.top - ball.y) / 10;
+      return off(b) < off(a) ? b : a;
+    });
+    const x = clamp(ball.x, word.left + 1, word.right - 1);
+    stuck = { x, y: word.rest(x), word };
     arc = null;
-    if (wasAimed) nudge(stuck.word, ball, 0, ball.vy);
     ball.vx = 0;
     ball.vy = 0;
     plan = {
@@ -577,6 +730,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     nudge,
     words: () => words,
     /** Whoever is about to play the ball. */
+    unpark,
     playing: () => (plan.who >= 0 ? players[plan.who] : null),
     /** The climber knocks the ball off the word. */
     free(delay) {
@@ -603,10 +757,14 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
       ball.y = arc.from.y + arc.vy * arc.age + (GRAVITY * arc.age * arc.age) / 2;
       ball.vx = arc.vx;
       ball.vy = arc.vy + GRAVITY * arc.age;
+    } else if (parked) {
+      ball.x += (parked.x - ball.x) * 0.15;
+      ball.y = Math.min(parked.y, ball.y + 1.6);
+      ball.vx = ball.vy = 0;
     } else if (held) {
       const box = canvas.getBoundingClientRect();
-      ball.x = held.x - box.left;
-      ball.y = held.y - box.top - headroom;
+      ball.x += (held.x - box.left - ball.x) * 0.4;
+      ball.y += (held.y - box.top - headroom - ball.y) * 0.4;
       tackle();
     } else if (stuck) {
       // Settle onto the letter
@@ -620,7 +778,6 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     } else if (fly(ball) === "perch") {
       getStuck();
     }
-    block();
     plan.left -= STEP;
     plan.delay -= STEP;
 
@@ -629,7 +786,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     players.forEach((p, i) => movePlayer(p, i));
     if (plan.left > STEP / 2) return;
     snatched = false;
-    if (aimed) getStuck();
+    if (plan.who < 0) planChase(0.1);
     else strike();
   }
 
@@ -639,7 +796,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   function tackle() {
     const h = ground - ball.y;
     const who = players.findIndex(
-      (p) => !p.busy && p.lift === 0 && Math.abs(ball.x - p.x) < 24 && h > 2 && h < 56,
+      (p) => !p.busy && p.lift === 0 && Math.abs(ball.x - p.x) < 24 && h > 2 && h < 48,
     );
     const touch = touchAt(h);
     exposed = who >= 0 && touch && clock - grabbedClock > 0.5 ? exposed + STEP : 0;
@@ -662,7 +819,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   /** @param {Player} p @param {number} i */
   function movePlayer(p, i) {
     const active = plan.who === i && !p.busy;
-    const loose = !arc && !stuck && !held;
+    const loose = !arc && !stuck && !held && !parked;
     p.moodFor -= STEP;
     if (p.moodFor <= 0) p.mood = "";
 
@@ -696,9 +853,9 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
       pose = "ready";
     }
     if (!p.busy) {
-      if (p.mood === "clap") {
+      if (p.mood && !active) {
         pace = 0;
-        pose = "clap";
+        pose = p.mood;
       }
       if (p.lift > 0 || p.lie > 0.05) pace = 0;
       const cheering = p.pose === "cheer" && p.poseFor < 0.9;
@@ -755,7 +912,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
       {
         x: p.x, ground, lift: p.lift, facing: p.facing, look: p.look, pose: p.pose,
         poseFor: p.poseFor, tilt: p.tilt, actions, grips: p.grips, plants: p.plants,
-        lie: p.lie, recline: p.recline, squat: p.squat,
+        lie: p.lie, recline: p.recline, squat: p.squat, reach: p.reach,
         alert: !p.busy && arc && plan.who === i ? clamp(1.2 - plan.left, 0, 1) : 0,
       },
       STEP,
@@ -810,6 +967,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
         if (grips[0]) rig.drawGrip(ctx, colors.ink, colors.bg);
       }
     }
+    crew.drawTrophy(ctx);
     // Off the pitch, the ball is drawn on its own canvas that can go anywhere
     const roaming = held !== null || ball.away;
     sprite.hidden = !roaming;
@@ -848,7 +1006,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   let owed = 0; // simulated time still to run
   let onScreen = true;
 
-  const running = () => playing && (onScreen || held !== null || ball.away);
+  const running = () => playing && !opening && (onScreen || held !== null || ball.away);
 
   // The simulation runs at its own rate, so frames are drawn part way between steps
   let wasBall = { x: 0, y: 0 };
@@ -952,8 +1110,8 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   function measureLinks(box) {
     const row = document.querySelector(".links");
     const about = document.querySelector(".about");
-    /** @type {{words: Word[], perches: Perch[], floor: number}} */
-    const found = { words: [], perches: [], floor: -20 };
+    /** @type {{words: Word[], floor: number}} */
+    const found = { words: [], floor: -20 };
     if (!row || !ctx) return found;
     const font = getComputedStyle(row);
     const range = document.createRange();
@@ -964,13 +1122,9 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
       const start = node.data.search(/\S/);
       const text = node.data.trim();
       if (!text) continue;
-      /** @param {number} i */
-      const charBox = (i) => {
-        range.setStart(node, start + i);
-        range.setEnd(node, start + i + 1);
-        return range.getBoundingClientRect();
-      };
-      const first = charBox(0);
+      range.setStart(node, start);
+      range.setEnd(node, start + 1);
+      const first = range.getBoundingClientRect();
       const word = traceWord(
         text,
         `${font.fontWeight} ${font.fontSize} ${font.fontFamily}`,
@@ -980,11 +1134,6 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
       if (!word || word.top > 0) continue;
       word.link = link;
       found.words.push(word);
-      for (let i = 0; i < text.length; i++) {
-        const c = charBox(i);
-        const x = (c.left + c.right) / 2 - box.left;
-        if (x === inBounds(x)) found.perches.push({ x, y: word.rest(x), word });
-      }
     }
     const rowTop = Math.min(...found.words.map((w) => w.top), 0);
     const bio = about ? about.getBoundingClientRect().bottom - box.top : -Infinity;
@@ -1003,7 +1152,6 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     height = box.height;
     ground = height - 8;
     words = found.words;
-    perches = found.perches;
     ceiling = Math.round(found.floor);
     headroom = -ceiling + 4;
     const sorted = [...words].sort((a, b) => a.left - b.left);
@@ -1018,9 +1166,11 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
 
     crew.reset();
     stuck = null;
-    aimed = null;
     held = null;
     snatched = false;
+    special = "";
+    parked = null;
+    wanted = null;
     players.forEach((p, i) => {
       const apart = Math.max(70, width * 0.2);
       p.home = width / 2 + (i === 0 ? -apart : apart);
@@ -1037,16 +1187,17 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
       sticky: false, away: false,
     };
     send(0, players[0].home, "foot", 40);
+    if (opening) placeBall();
+    // Let them find their feet before they're drawn
+    for (let i = 0; i < 40; i++) players.forEach((p, n) => movePlayer(p, n));
+    remember();
     draw();
   }
 
   // ---------- The visitor ----------
 
   /** @type {{x: number, y: number, t: number}[]} */ let trail = [];
-  let lastHit = -9;
-  let lastMove = -1e9; // when the cursor last moved, and how fast
-  let moveSpeed = 0;
-
+  let lastHit = -9; // when they last had hold of the ball, in seconds of play
 
   /** @param {MouseEvent} e @returns {Point} */
   function toPitch(e) {
@@ -1054,90 +1205,36 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     return { x: e.clientX - box.left, y: e.clientY - box.top - headroom };
   }
 
-  /** Distance from the ball to the pointer's path between two events.
-   * @param {Point} a @param {Point} b */
-  function ballToPath(a, b) {
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const t = clamp(
-      ((ball.x - a.x) * dx + (ball.y - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1,
-    );
-    return Math.hypot(a.x + dx * t - ball.x, a.y + dy * t - ball.y);
-  }
-
   let letGoAt = -1e9;
-  const handsOff = () => performance.now() - letGoAt < HANDS_OFF;
-
-  const blocking = () =>
-    pointer !== null && performance.now() - lastMove < FORGOTTEN;
-
-  /** The ball bounces off a cursor held in its way. */
-  function block() {
-    if (!pointer || held || handsOff() || ball.away || !blocking() || clock - lastHit < 0.15) return;
-    // A moving cursor is a swipe, handled as it moves
-    if (moveSpeed >= 60 && performance.now() - lastMove < 60) return;
-    const dx = ball.x - pointer.x;
-    const dy = ball.y - pointer.y;
-    const away = Math.hypot(dx, dy) || 1;
-    if (away > BLOCK + BALL) return;
-    const nx = dx / away;
-    const ny = dy / away;
-    const into = ball.vx * nx + ball.vy * ny;
-    if (into > -20) return; // not heading into the cursor
-    lastHit = clock;
-    hit(ball.vx - 1.75 * into * nx, ball.vy - 1.75 * into * ny);
-  }
+  /** A press on the ball, which becomes a drag once it moves. Nothing else the
+   * visitor does moves the ball. @type {Point | null} */
+  let pressed = null;
 
   addEventListener(
     "pointermove",
     (e) => {
-      if (held) {
-        held = { x: e.clientX, y: e.clientY };
-        if (Math.hypot(e.clientX - grabbedAt.x, e.clientY - grabbedAt.y) > 5) dragged = true;
-      } else if (e.pointerType === "touch") return; // leave swipes for scrolling
-      const p = toPitch(e);
-      const inside = p.x >= 0 && p.x <= width && p.y >= ceiling && p.y <= height;
-      pointer = inside ? p : null;
-      const before = trail[trail.length - 1];
-      trail.push({ ...p, t: e.timeStamp });
-      trail = trail.filter((s) => e.timeStamp - s.t < 70);
-      const oldest = trail[0];
-      const dt = Math.max(0.008, (e.timeStamp - oldest.t) / 1000);
-      const vx = (p.x - oldest.x) / dt;
-      const vy = (p.y - oldest.y) / dt;
-      const speed = Math.hypot(vx, vy);
-      moveSpeed = speed;
-      lastMove = performance.now();
-      if (inside) {
-        const close = Math.hypot(p.x - ball.x, p.y - ball.y) < 38;
-        pitch.style.cursor = playing && close ? "grab" : "";
+      const at = { x: e.clientX, y: e.clientY };
+      if (pressed && Math.hypot(at.x - pressed.x, at.y - pressed.y) > 4) {
+        pressed = null;
+        grab(at);
       }
-      if (held || handsOff()) return;
-      if (!playing || !before || trail.length < 2 || clock - lastHit < 0.15) return;
-      if (e.timeStamp - before.t > 70 || ballToPath(before, p) > BLOCK + BALL) return;
-      if (speed < 60) return; // nearly still: that's a block instead
-      lastHit = clock;
-      // Gentle swipes still knock it; a touch of lift keeps it lively
-      const force = clamp(speed * 0.5, 160, MAX_HIT) / speed;
-      hit(vx * force, vy * force - 130);
+      if (held) {
+        held = at;
+        trail.push({ ...toPitch(e), t: e.timeStamp });
+        trail = trail.filter((s) => e.timeStamp - s.t < 70);
+      } else if (e.pointerType === "mouse") {
+        const over = e.target instanceof Node && pitch.contains(e.target);
+        pitch.style.cursor = over && canGrab(at, e.target, false) ? "grab" : "";
+      }
     },
     { passive: true },
   );
-
-  document.documentElement.addEventListener("pointerleave", () => {
-    pointer = null;
-    trail = [];
-  });
-
-  // Press on the ball to pick it up; a quick click without moving pops it up
-  let grabbedAt = { x: 0, y: 0, time: 0 };
-  let dragged = false;
 
   /** Whether a press is close enough to pick up the ball. Over a link it has to be
    * right on the ball, and a touch there always belongs to the link.
    * @param {Point} client @param {EventTarget | null} target @param {boolean} touch */
   function canGrab(client, target, touch) {
-    if (!playing || held || target === toggle) return false;
+    if (!playing || held) return false;
     const box = canvas.getBoundingClientRect();
     const d = Math.hypot(
       client.x - box.left - ball.x,
@@ -1145,22 +1242,23 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     );
     if (target instanceof Element && target.closest("a")) return !touch && d < BALL + 4;
     const inPitch = target instanceof Node && pitch?.contains(target);
-    // A click on a player is meant for them, unless it's right on the ball
+    if (touch && !inPitch) return false; // elsewhere, a swipe is for scrolling
+    // A press on a player is meant for them, unless it's right on the ball
     const onPlayer = playerAt({ x: client.x - box.left, y: client.y - box.top - headroom });
     if (onPlayer >= 0 && d > BALL + 8) return false;
     return d < (touch ? 44 : inPitch ? 34 : 14);
   }
 
-  /** @param {PointerEvent} e */
-  function grab(e) {
-    grabbedAt = { x: e.clientX, y: e.clientY, time: performance.now() };
-    dragged = false;
-    held = { x: e.clientX, y: e.clientY };
+  /** @param {Point} at */
+  function grab(at) {
+    if (!playing || held) return;
+    opening = false;
+    held = at;
     grabbedClock = clock;
+    dropSpecials();
     snatched = false;
     trail = [];
     arc = null;
-    aimed = null;
     lastHit = clock;
     ball.away = false;
     ball.vx = ball.vy = 0;
@@ -1175,23 +1273,15 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
 
   /** @param {number} now event time */
   function release(now) {
+    pressed = null;
     if (!held) return;
-    const quick = !dragged && performance.now() - grabbedAt.time < 250;
     held = null;
     document.documentElement.classList.remove("holding-ball");
     lastHit = clock;
-    if (stuck && !dragged) {
-      // Just pressed on it: it stays where it was
-      return;
-    }
     let wait = 0.15;
     if (stuck) {
       freeBall();
       wait = Math.max(0.6, crew.rescue());
-    }
-    if (quick) {
-      hit(clamp(rand(-160, 160), -160, 160), -rand(330, 400));
-      return;
     }
     // Let go with the speed of the hand
     const recent = trail.filter((s) => now - s.t < 70);
@@ -1211,6 +1301,8 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
     ball.vx = vx;
     ball.vy = vy;
     ball.sticky = !crew.active();
+    hits = hits.filter((t) => clock - t < 12);
+    hits.push(clock);
     const inside =
       ball.x > BALL && ball.x < width - BALL &&
       ball.y > ceiling + BALL && ball.y <= ground - BALL;
@@ -1234,7 +1326,8 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     const touch = e.pointerType === "touch";
-    if (canGrab({ x: e.clientX, y: e.clientY }, e.target, touch)) grab(e);
+    const at = { x: e.clientX, y: e.clientY };
+    if (canGrab(at, e.target, touch)) pressed = at;
   });
   addEventListener("pointerup", (e) => release(e.timeStamp));
   addEventListener("pointercancel", (e) => release(e.timeStamp));
@@ -1242,7 +1335,7 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   // While holding the ball, don't select text, drag links or scroll
   for (const type of ["selectstart", "dragstart"]) {
     document.addEventListener(type, (e) => {
-      if (held) e.preventDefault();
+      if (held || pressed) e.preventDefault();
     });
   }
   pitch.addEventListener(
@@ -1259,35 +1352,25 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
   addEventListener(
     "click",
     (e) => {
-      if (!dragged || performance.now() - grabbedAt.time > 60000) return;
-      dragged = false;
+      if (performance.now() - letGoAt > 80) return;
       if (e.target instanceof Element && e.target.closest("a")) e.preventDefault();
     },
     true,
   );
 
   pitch.addEventListener("click", (e) => {
-    if (!playing || e.target === toggle) return;
+    if (!playing) return;
     const at = toPitch(e);
     crew.tap(at);
-    if (performance.now() - letGoAt < 60 || clock - lastHit < 0.1) return; // that was the ball
+    if (performance.now() - letGoAt < 80) return; // that was the end of a drag
     const i = playerAt(at);
     if (i >= 0) injure(i);
   });
 
-  function showState() {
-    toggle.textContent = playing ? "pause" : "play";
-    toggle.setAttribute("aria-label", `${playing ? "Pause" : "Play"} soccer animation`);
-  }
-
-  toggle.addEventListener("click", () => {
-    playing = !playing;
-    try {
-      localStorage.setItem(STORAGE_KEY, playing ? "on" : "off");
-    } catch {
-      // Storage blocked: the choice just won't be remembered
-    }
-    showState();
+  reducedMotion.addEventListener("change", () => {
+    playing = !reducedMotion.matches;
+    if (!playing) release(Infinity);
+    opening = false;
     wake();
   });
 
@@ -1298,17 +1381,43 @@ import { BALL, CONTACT, createRig, touchAt } from "./juggle-rig.js";
 
   // ---------- Start ----------
 
+  // A link the visitor is looking at gets a tap from below
+  addEventListener("pointerover", (e) => {
+    if (e.pointerType === "mouse") notice(e.target);
+  });
+  addEventListener("focusin", (e) => {
+    if (e.target instanceof Element && e.target.matches(":focus-visible")) notice(e.target);
+  });
+
+  /** @param {EventTarget | null} target */
+  function notice(target) {
+    const link = target instanceof Element ? target.closest("a") : null;
+    if (!link || held) return;
+    const word = words.find((w) => w.link === link);
+    if (word) wanted = { word, at: clock };
+    if (link.hasAttribute("data-trophy")) cheerAt = clock;
+  }
+
   readColors();
-  showState();
-  layout();
-  const resizes = new ResizeObserver(layout);
-  resizes.observe(pitch);
-  const row = document.querySelector(".links");
-  if (row) resizes.observe(row);
-  document.fonts.ready.then(layout);
-  new IntersectionObserver((entries) => {
-    onScreen = entries[entries.length - 1].isIntersecting;
+
+  /** Nothing is shown until the fonts are in, since the words are part of the scene. */
+  function start() {
+    const pitch = /** @type {HTMLElement} */ (canvas.parentElement);
+    layout();
+    const resizes = new ResizeObserver(layout);
+    resizes.observe(pitch);
+    const row = document.querySelector(".links");
+    if (row) resizes.observe(row);
+    new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        onScreen = entry.isIntersecting;
+        if (opening && entry.intersectionRatio > 0.6) kickOff();
+        wake();
+      },
+      { threshold: [0, 0.65] },
+    ).observe(pitch);
     wake();
-  }).observe(pitch);
-  wake();
+  }
+  document.fonts.ready.then(start);
 })();

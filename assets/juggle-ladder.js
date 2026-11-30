@@ -1,4 +1,5 @@
 // @ts-check
+import { createMoves } from "./juggle-moves.js";
 import { createRig, FIST, HEAD, SHOULDER } from "./juggle-rig.js";
 
 /* What the two players do when the ball gets stuck on a word: try and fail to get
@@ -11,7 +12,8 @@ import { createRig, FIST, HEAD, SHOULDER } from "./juggle-rig.js";
 /** @typedef {import("./juggle-rig.js").Point} Point */
 /** @typedef {{x: number, facing: number, goal: number, pace: number, lift: number,
  *   pose: Pose, poseFor: number, tilt: number, barefoot: boolean, busy: boolean,
- *   home: number, lie: number, recline: number, squat: number, watch: Point | null, grips: (Point | null)[], plants: (Point | null)[],
+ *   home: number, lie: number, recline: number, squat: number,
+ *   reach: ({x: number, y: number, pitch: number} | null)[], watch: Point | null, grips: (Point | null)[], plants: (Point | null)[],
  *   rig: ReturnType<typeof createRig>}} Actor */
 /** @typedef {{left: number, right: number, top: number, bottom: number}} Box */
 /** @typedef {Generator<void, void, void>} Script */
@@ -22,8 +24,9 @@ import { createRig, FIST, HEAD, SHOULDER } from "./juggle-rig.js";
  * @param {{players: P[], words: () => W[],
  *   nudge: (word: W, at: Point, vx: number, vy: number) => void, step: number, gravity: number, run: number,
  *   ground: () => number, width: () => number, colors: () => {ink: string},
- *   setMood: (p: P, mood: "" | "clap", seconds: number) => void,
- *   free: (delay: number) => void, playing: () => P | null}} world
+ *   setMood: (p: P, mood: "" | "clap" | "oops", seconds: number) => void,
+ *   free: (delay: number) => void, playing: () => P | null,
+ *   unpark: (p: P) => void}} world
  */
 export function createCrew(world) {
   const { players, step: STEP, gravity, run } = world;
@@ -1021,7 +1024,7 @@ export function createCrew(world) {
   /** @param {number} x @param {number} facing @returns {Actor} */
   const newMedic = (x, facing) => ({
     x, facing, goal: x, pace: 0, lift: 0, pose: "", poseFor: 0, tilt: 0, barefoot: false,
-    busy: true, home: 0, lie: 0, recline: 0, squat: 0, watch: null,
+    busy: true, home: 0, lie: 0, recline: 0, squat: 0, reach: [null, null], watch: null,
     grips: [null, null], plants: [null, null], rig: createRig(x, facing),
   });
 
@@ -1152,6 +1155,17 @@ export function createCrew(world) {
     p.busy = false;
   }
 
+  const moves = createMoves({
+    wait, over, walk, together, pose, getUp, face, onPitch, letGo, ease, run, gravity,
+    ground: world.ground, width: world.width, ink: () => world.colors().ink,
+    unpark: (/** @type {P} */ p) => {
+      partying = null;
+      world.unpark(p);
+    },
+  });
+  /** Who's celebrating, until the visitor spoils it. @type {{p: P, other: P, script: Script} | null} */
+  let partying = null;
+
   /** After the visitor frees the ball: whoever isn't needed for it takes the ladder
    * away. @returns {Script} */
   function* clearAway() {
@@ -1233,6 +1247,8 @@ export function createCrew(world) {
     acts = [];
     medics = [];
     stretcher = null;
+    partying = null;
+    moves.reset();
     boot = null;
     climbing = false;
     for (const p of players) {
@@ -1240,6 +1256,7 @@ export function createCrew(world) {
       p.barefoot = false;
       p.watch = null;
       p.squat = 0;
+      p.reach = [null, null];
       p.tilt = 0;
       letGo(p);
       pose(p, "");
@@ -1257,6 +1274,42 @@ export function createCrew(world) {
 
   return {
     active: () => script !== null || errand !== null || acts.length > 0,
+
+    /** @param {P} p @param {Point} at @param {() => number} due @param {number} facing */
+    bicycle(p, at, due, facing) {
+      p.busy = true;
+      acts.push(moves.bicycle(p, at, due, facing));
+    },
+
+    /** @param {P} p has the ball at their feet */
+    party(p) {
+      const other = players[0] === p ? players[1] : players[0];
+      p.busy = other.busy = true;
+      const script = moves.party(p, other);
+      partying = { p, other, script };
+      acts.push(script);
+    },
+
+    /** The visitor has taken the ball: back to work, though the cup goes back first. */
+    endParty() {
+      if (!partying) return;
+      const { p, other, script } = partying;
+      partying = null;
+      p.squat = 0;
+      acts = acts.filter((s) => s !== script);
+      p.busy = false;
+      pose(p, "");
+      if (moves.holder()) {
+        other.squat = 0;
+        acts.push(moves.takeBack(other, p));
+      } else {
+        other.busy = false;
+        pose(other, "");
+      }
+    },
+
+    /** The trophy, over everything. @param {CanvasRenderingContext2D} c */
+    drawTrophy: (c) => moves.draw(c),
 
     /** @param {P} p */
     injure(p) {
@@ -1336,7 +1389,7 @@ export function createCrew(world) {
             x: m.x, ground: world.ground(), lift: 0, facing: m.facing,
             look: { x: m.x + m.facing * 40, y: world.ground() - 30 }, pose: m.pose,
             poseFor: m.poseFor, tilt: 0, actions: [], grips: m.grips, plants: m.plants,
-            lie: 0, recline: 0, alert: 0, squat: m.squat,
+            lie: 0, recline: 0, alert: 0, squat: m.squat, reach: m.reach,
           },
           STEP,
         );
@@ -1349,21 +1402,7 @@ export function createCrew(world) {
       if (l.dropped) topple(l);
     },
 
-    /** A fast cursor crossing the ladder shakes it.
-     * @param {Point} from @param {Point} to @param {number} speed */
-    shake(from, to, speed) {
-      if (!ladder || ladder.dropped || !ladder.up) return;
-      const x = rung(ladder.length / 2).x;
-      const reaches = Math.min(from.x, to.x) < x + 16 && Math.max(from.x, to.x) > x - 16;
-      const level = to.y > world.ground() - ladder.length - 4 && to.y < world.ground() + 6;
-      if (!reaches || !level) return;
-      const firm = slips >= 2 ? 0.25 : 1;
-      const push = Math.max(-1200, Math.min(1200, speed));
-      ladder.swaySpeed = Math.max(-1.6, Math.min(1.6, ladder.swaySpeed + push * 0.001 * firm));
-      shaken = Math.min(2, shaken + Math.abs(push) * 0.0005 * firm);
-    },
-
-    /** @param {Point} p */
+    /** A click on the ladder shakes it. @param {Point} p */
     tap(p) {
       if (!ladder || !ladder.up || Math.abs(p.x - rung(ladder.length / 2).x) > 26) return;
       ladder.swaySpeed = 1.4 * (slips >= 2 ? 0.25 : 1);

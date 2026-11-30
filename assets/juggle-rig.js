@@ -7,10 +7,10 @@
    forehead is placed exactly on its surface at the moment of contact. */
 
 /** @typedef {{x: number, y: number}} Point */
-/** @typedef {"foot" | "knee" | "chest" | "head"} Touch */
+/** @typedef {"foot" | "knee" | "chest" | "head" | "heel"} Touch */
 /** @typedef {"" | "scratch" | "reach" | "windup" | "throw" | "shrug" | "crouch" |
  *   "hips" | "clap" | "cheer" | "ready" | "punch" | "pump" | "duck" | "facepalm" |
- *   "clutch" | "sit" | "dazed" | "flat" | "wave" | "hurt" | "call"} Pose */
+ *   "clutch" | "sit" | "dazed" | "flat" | "wave" | "hurt" | "call" | "bicycle" | "hoist" | "oops"} Pose */
 /** `t` is seconds from contact: negative before, positive after. `out` is the ball's
  * velocity off the touch, and `power` is 1 for a full kick. `soft` is 1 when taking the
  * pace off a pass.
@@ -19,7 +19,7 @@
 /** @typedef {{x: number, ground: number, lift: number, facing: number, look: Point,
  *   pose: Pose, poseFor: number, tilt: number, actions: Action[],
  *   grips: (Point | null)[], plants: (Point | null)[], lie: number, recline: number,
- *   alert: number, squat: number}} Input
+ *   alert: number, squat: number, reach: ({x: number, y: number, pitch: number} | null)[]}} Input
  * `lie` is how far down on the ground they are, from 0 to 1, leaning back by `recline`.
  * `alert` is how close the ball is to coming, and `squat` how far down to lift something. */
 
@@ -88,6 +88,12 @@ export function solve(a, b, l1, l2, bend) {
   };
 }
 
+/** At the moment of a header: how far forward the trunk and head are, and which way
+ * from the head the ball is. */
+const BODY = 0.14;
+const NOD = 0.2;
+const BROW = 0.62;
+
 /** Where the ball meets the body for a right-facing player, relative to their feet. */
 export const CONTACT = (() => {
   const t = 0.1;
@@ -104,7 +110,14 @@ export const CONTACT = (() => {
     foot: { x: 21, y: -10.6 },
     knee,
     chest,
-    head: { x: 3, y: -(HEAD_TOP + BALL + 1) },
+    // Met with the forehead, out in front
+    head: {
+      x: Math.sin(BODY) * SPINE + Math.sin(NOD) * (NECK + HEAD) + Math.sin(BROW) * (HEAD + BALL),
+      y:
+        -HIP - 1 - Math.cos(BODY) * SPINE - Math.cos(NOD) * (NECK + HEAD) -
+        Math.cos(BROW) * (HEAD + BALL),
+    },
+    heel: { x: -13, y: -22 },
   };
 })();
 
@@ -114,8 +127,29 @@ export function touchAt(h) {
   if (h <= 24) return "foot";
   if (h <= 35) return "knee";
   if (h <= 49) return "chest";
-  if (h <= HEAD_TOP + BALL + 11) return "head";
+  if (h <= HEAD_TOP + BALL + 9) return "head";
   return null;
+}
+
+/** A smooth curve through some points in time.
+ * @param {number} t @param {[number, number][]} points */
+function keys(t, points) {
+  if (t <= points[0][0]) return points[0][1];
+  for (let i = 1; i < points.length; i++) {
+    const [t1, v1] = points[i];
+    if (t > t1) continue;
+    const [t0, v0] = points[i - 1];
+    const slope = (/** @type {number} */ n) => {
+      const a = points[n - 1];
+      const b = points[n + 1];
+      if (!a || !b) return 0;
+      // Flat at a peak, so that it's a real change of direction
+      if ((points[n][1] - a[1]) * (b[1] - points[n][1]) <= 0) return 0;
+      return (b[1] - a[1]) / (b[0] - a[0]);
+    };
+    return hermite(v0, slope(i - 1), v1, slope(i), t1 - t0, (t - t0) / (t1 - t0));
+  }
+  return points[points.length - 1][1];
 }
 
 /** A spring. @param {number} x */
@@ -193,8 +227,10 @@ export function createRig(startX, startFacing) {
   }
 
   /** Where the ankle goes to put the instep on a ball.
-   * @param {Point} ball @param {number} dir @param {number} ground */
-  function instep(ball, dir, ground) {
+   * @param {Point} ball @param {number} dir @param {number} ground
+   * @param {boolean} [heel] off the back of the heel instead */
+  function instep(ball, dir, ground, heel = false) {
+    if (heel) return { x: ball.x + dir * 1.9, y: ball.y + 6.63, pitch: -1.35 };
     const height = ground - ball.y;
     if (height < 9.5) {
       // On the ground: the toe goes into the back of the ball
@@ -272,7 +308,7 @@ export function createRig(startX, startFacing) {
     const accel = clamp((speed.x - before) / dt / 900, -1, 1);
     const going = Math.sign(speed.x) || p.facing;
     const run = smooth((Math.abs(speed.x) - 70) / 120);
-    const front = ["scratch", "shrug", "hips", "cheer"].includes(p.pose) || p.plants.some(Boolean);
+    const front = ["scratch", "shrug", "hips", "cheer", "oops"].includes(p.pose) || p.plants.some(Boolean);
     const climbing = p.plants.some(Boolean);
     turn.to(front ? (climbing ? 0 : p.facing * 0.25) : p.facing, 24, dt);
     const f = clamp(turn.x, -1, 1);
@@ -374,6 +410,9 @@ export function createRig(startX, startFacing) {
       wantLean += 0.32;
     } else if (p.pose === "shrug") {
       wantDrop += 0.4;
+    } else if (p.pose === "oops") {
+      wantDrop += 0.8;
+      wantLean -= 0.12;
     } else if (p.pose === "cheer") {
       wantDrop += 1.4 + Math.sin(p.poseFor * 13) * 1.4;
     } else if (!acting && gait === 0) {
@@ -403,15 +442,17 @@ export function createRig(startX, startFacing) {
         wantDrop += sink * 1 - g * 0.4 + settle * (main.soft ? 1.6 : 0.6);
         wantLean += 0.02 * g + sink * 0.06;
         wantShift += -dir * 0.6 * g;
+      } else if (main.touch === "heel") {
+        wantDrop += sink * 1.2 - g * 0.4;
+        wantLean += 0.42 * g; // folding forward to let it over
       } else if (main.touch === "head") {
-        wantDrop += sink * 4.2 + settle * 1.2;
-        wantLean += sink * 0.05;
+        wantDrop += sink * 3 + settle * 1.8; // the legs load with the arch
       } else {
         wantDrop += sink * 0.8 + (main.t > 0 ? 3 * g : 0); // giving with it
       }
     }
     // Shoulders turn against the kicking leg
-    const kicking = main && (main.touch === "foot" || main.touch === "knee");
+    const kicking = main && main.touch !== "head" && main.touch !== "chest";
     const side = main && main.leg === 0 ? -1 : 1;
     twist.to(kicking ? side * g * (1 + main.power) : 0, 16, dt, 0.75);
     drop.to(wantDrop, 30, dt, 0.75);
@@ -447,27 +488,49 @@ export function createRig(startX, startFacing) {
         spine = l;
         pelvis = { x: mix(pelvis.x, want.x, k), y: mix(pelvis.y, want.y, k) };
       } else if (a.touch === "head") {
-        // Tip of the forehead, tilted a little toward the ball
-        const tilt = mix(spine, 0.16 * dir, k);
-        const up = { x: Math.sin(tilt), y: -Math.cos(tilt) };
-        const neck = {
-          x: a.at.x - up.x * (BALL + HEAD * 2 + NECK),
-          y: a.at.y - up.y * (BALL + HEAD * 2 + NECK),
+        // Arch back, then whip through from the stomach. The trunk leads, the neck
+        // locks, and the forehead meets the ball on the way through.
+        const force = a.power ? 1 : 0.62;
+        const whip = keys(a.t, [
+          [-0.42, 0], [-0.15, -0.74 * force], [0, BODY], [0.11, 0.82 * force], [0.42, 0],
+        ]);
+        const neckWhip = keys(a.t, [
+          [-0.42, 0], [-0.13, -0.5 * force], [0, NOD], [0.07, 0.75 * force], [0.4, 0],
+        ]);
+        const hold = smooth(a.t < 0 ? 1 + a.t / lead(a, 0.42) : 1 - a.t / 0.4);
+        const near = smooth(1 - Math.abs(a.t) / 0.11);
+        const l = mix(spine, whip * dir, hold);
+        const headAt = {
+          x: a.at.x - Math.sin(BROW) * dir * (HEAD + BALL),
+          y: a.at.y + Math.cos(BROW) * (HEAD + BALL),
         };
-        const reachX = clamp((neck.x - pelvis.x) / SPINE, -0.5, 0.5);
-        const l = Math.asin(reachX);
-        const want = { x: neck.x - Math.sin(l) * SPINE, y: neck.y + Math.cos(l) * SPINE };
-        spine = mix(spine, l, k);
-        pelvis = { x: mix(pelvis.x, want.x, k), y: mix(pelvis.y, want.y, k) };
-        headUp = up;
-        headHold = k;
+        const neck = {
+          x: headAt.x - Math.sin(NOD) * dir * (NECK + HEAD),
+          y: headAt.y + Math.cos(NOD) * (NECK + HEAD),
+        };
+        const want = {
+          x: neck.x - Math.sin(BODY) * dir * SPINE,
+          y: neck.y + Math.cos(BODY) * SPINE,
+        };
+        // Hips go forward in the arch and back in the whip
+        const thrust = keys(a.t, [
+          [-0.42, 0], [-0.15, 4.2 * force], [0, 0], [0.1, -3 * force], [0.4, 0],
+        ]);
+        pelvis = {
+          x: mix(pelvis.x + thrust * dir * hold, want.x, near),
+          y: mix(pelvis.y, want.y, smooth(a.t < 0 ? 1 + a.t / lead(a, 0.2) : 1 - a.t / 0.26)),
+        };
+        spine = l;
+        const tilt = mix(spine * 0.4, neckWhip * dir, hold);
+        headUp = { x: Math.sin(tilt), y: -Math.cos(tilt) };
+        headHold = Math.max(headHold, hold);
       }
     }
 
     // ----- Take over smoothly -----
     const key = [
       p.actions.map((a) => about(a).id).join(),
-      climbing, p.lift > 0.5, p.lie > 0, p.grips.map(Boolean), p.plants.map(Boolean),
+      climbing, p.lift > 0.5, p.lie > 0, p.reach.map(Boolean), p.grips.map(Boolean), p.plants.map(Boolean),
     ].join("|");
     const changed = key !== blend.key && blend.was !== null;
     blend.key = key;
@@ -525,6 +588,16 @@ export function createRig(startX, startFacing) {
         foot.h = 0;
       }
 
+      const reach = p.reach[i];
+      if (reach) {
+        goal.x = reach.x;
+        goal.y = reach.y;
+        goal.pitch = reach.pitch;
+        foot.x = goal.x;
+        foot.h = Math.max(0, p.ground - ANKLE - goal.y);
+        foot.stepping = -1;
+        continue;
+      }
       if (down > 0) {
         // Legs out in front, knees up; a clutched shin comes off the ground
         const hurt = p.pose === "clutch" && i === 0 ? 8 + Math.sin(time * 5) * 1.5 : 0;
@@ -542,7 +615,7 @@ export function createRig(startX, startFacing) {
         continue;
       }
       const mine = p.actions.filter(
-        (a) => a.leg === i && (a.touch === "foot" || a.touch === "knee"),
+        (a) => a.leg === i && (a.touch === "foot" || a.touch === "knee" || a.touch === "heel"),
       );
       const a = mine.find((m) => m.t < 0) ?? mine[0];
       if (!a) {
@@ -550,7 +623,9 @@ export function createRig(startX, startFacing) {
         continue;
       }
       const target =
-        a.touch === "foot" ? instep(a.at, dir, p.ground) : thigh(hipAt(i), a.at, dir);
+        a.touch === "knee"
+          ? thigh(hipAt(i), a.at, dir)
+          : instep(a.at, dir, p.ground, a.touch === "heel");
       if (a.touch === "foot") {
         // Lean the hips in if the ball is at full stretch
         const hip = hipAt(i);
@@ -567,7 +642,9 @@ export function createRig(startX, startFacing) {
           pelvis.y += ((target.y - hip.y) / far) * over * k;
         }
       }
-      const strike = a.power
+      const strike = a.touch === "heel"
+        ? { x: -dir * 20, y: -120 }
+        : a.power
         ? { x: dir * 230, y: -150 }
         : a.soft
           ? { x: -dir * 12, y: 46 } // drawing away as the ball arrives
@@ -740,11 +817,16 @@ export function createRig(startX, startFacing) {
           angle = opposite ? 1.25 * k : -0.95 * k;
           long = 16.8;
         }
-        if (main && main.touch === "head") angle = (i ? -0.7 : 0.6) * k;
+        if (main && main.touch === "head") {
+          // Arms out ahead in the arch, then hauled back to drive the trunk through
+          const force = main.power ? 1 : 0.7;
+          angle = keys(main.t, [[-0.42, 0.1], [-0.15, 1.25 * force], [0.05, -0.9 * force], [0.4, 0]]) + i * 0.15;
+          long = keys(main.t, [[-0.42, 15], [-0.15, 14], [0.02, 11.5], [0.4, 15]]);
+        }
         if (main && main.touch === "chest") angle = (i ? -0.95 : -0.55) * k;
         angle += Math.sin(time * 2.1 + i * 1.9) * 0.07;
         want = { f: Math.sin(angle) * long, s: 3 + 3 * k, d: Math.cos(angle) * long };
-        rate = 13;
+        rate = main && main.touch === "head" ? 26 : 13;
       }
       switch (p.pose) {
         case "ready":
@@ -788,6 +870,18 @@ export function createRig(startX, startFacing) {
         case "facepalm":
           want = i ? { f: 1, s: 1, d: 16.5 } : { f: 5.5, s: 0, d: -6.5 };
           rate = 12;
+          break;
+        case "bicycle":
+          want = i ? { f: -8, s: 6, d: 13 } : { f: 9, s: 6, d: 10 };
+          rate = 20;
+          break;
+        case "oops":
+          want = { f: 0, s: 2.5, d: -8.5 }; // hands on the head
+          rate = 17;
+          break;
+        case "hoist":
+          want = { f: i ? 1 : 3.5, s: 3, d: -15.5 + Math.sin(time * 7) * 1.2 };
+          rate = 22;
           break;
         case "call":
           want = i ? { f: 9, s: 2, d: 8 } : { f: 3 + Math.sin(t * 9) * 6, s: 1, d: -16.5 };
@@ -848,7 +942,7 @@ export function createRig(startX, startFacing) {
       }
       const at = {
         x: shoulder.x + h.f.x * f + side * h.s.x * open,
-        y: shoulder.y + h.d.x,
+        y: Math.min(shoulder.y + h.d.x, p.ground - ARM_WIDTH / 2),
       };
       const bend = p.pose === "hips" || (climbing && !held)
         ? -side

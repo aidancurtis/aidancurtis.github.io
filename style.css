@@ -470,31 +470,6 @@ pre code {
   cursor: grabbing !important;
 }
 
-.pitch-toggle {
-  position: absolute;
-  z-index: 2;
-  top: 0;
-  right: 0;
-  padding: 2px 4px;
-  border: 0;
-  background: none;
-  color: var(--muted);
-  font-size: 0.8rem;
-  opacity: 0.75;
-  cursor: pointer;
-}
-
-.pitch-toggle:hover,
-.pitch-toggle:focus-visible {
-  color: var(--text);
-  opacity: 1;
-}
-
-.pitch-toggle:focus-visible {
-  outline: 2px solid var(--link);
-  outline-offset: -2px;
-}
-
 /* Nothing to show without JavaScript */
 @media (scripting: none) {
   .pitch {
