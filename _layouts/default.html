@@ -32,7 +32,12 @@
     ></script>
     {% endif %}
     {% if page.juggle %}
-    <script type="module" src="{{ '/assets/juggle.js' | relative_url }}"></script>
+    <!-- The modules juggle.js imports, fetched alongside it rather than one after another -->
+    {% assign js = '/assets/min/' %}
+    <link rel="modulepreload" href="{{ js | append: 'juggle-ladder.js' | relative_url }}" />
+    <link rel="modulepreload" href="{{ js | append: 'juggle-moves.js' | relative_url }}" />
+    <link rel="modulepreload" href="{{ js | append: 'juggle-rig.js' | relative_url }}" />
+    <script type="module" src="{{ js | append: 'juggle.js' | relative_url }}"></script>
     {% endif %}
   </head>
 
