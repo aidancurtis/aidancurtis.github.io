@@ -345,11 +345,7 @@ export function createCrew(world) {
     yield* wait(1);
     pose(b, "");
 
-    const wrong = wrongWord(ball);
-    /** @type {("" | "wrong" | "bonk")[]} */
-    const gags = wrong ? ["wrong", "bonk"] : ["bonk"];
-    let gag = Math.random() < 0.65 ? gags[Math.floor(Math.random() * gags.length)] : "";
-    if (gag && gag === lastGag) gag = gags.find((g) => g !== lastGag) ?? "";
+    const gag = lastGag !== "bonk" && Math.random() < 0.5 ? "bonk" : "";
     lastGag = gag;
 
     // Often straight to the ladder; otherwise they try something that won't work
@@ -385,23 +381,9 @@ export function createCrew(world) {
       yield* finish(b, a, ball, base, lies, length);
       return;
     }
-    const target = gag === "wrong" && wrong ? wrong : ball;
-    let { base, lies } = yield* carryIn(a, b, target, length);
+    const { base, lies } = yield* carryIn(a, b, ball, length);
     yield* raise(a, b, base, lies, true);
-    if (gag === "wrong") base = yield* wrongOne(a, b, ball, base, lies, length);
     yield* finish(a, b, ball, base, lies, length);
-  }
-
-  /** A word to put the ladder under by mistake: not the right one, and no lower, so
-   * the ladder fits beneath it.
-   * @param {{x: number, word: W}} ball */
-  function wrongWord(ball) {
-    const others = world.words().filter(
-      (w) => w !== ball.word && w.bottom <= ball.word.bottom + 1,
-    );
-    if (!others.length) return null;
-    const w = others[Math.floor(Math.random() * others.length)];
-    return { x: (w.left + w.right) / 2, word: w };
   }
 
   /** Where a ladder goes for a ball, and which way it lies first.
@@ -529,116 +511,8 @@ export function createCrew(world) {
     yield* wait(0.25);
   }
 
-  // ---------- Gag: the wrong word ----------
-
   /** @param {P} p */
   const headOf = (p) => ({ ...p.rig.joints.head });
-
-  /** Up the ladder, and the ball isn't there. Returns the ladder's new base.
-   * @param {P} a @param {P} b @param {{x: number, word: W}} ball
-   * @param {number} base @param {number} lies @param {number} length
-   * @returns {Generator<void, number, void>} */
-  function* wrongOne(a, b, ball, base, lies, length) {
-    const top = length - FIST - 4;
-    yield* walk(a, base, 60);
-    climbing = true;
-    for (let c = 0; c < top; c += CLIMB * 1.3 * STEP) {
-      climbAt(a, Math.min(top, c));
-      brace(b);
-      yield;
-    }
-    /** @param {number} seconds @returns {Script} */
-    const stay = (seconds) =>
-      over(seconds, () => {
-        climbAt(a, top);
-        brace(b);
-      });
-    // Reach up, and find nothing. Look along at the ball. Look down at each other.
-    pose(a, "punch");
-    yield* over(0.6, () => {
-      climbAt(a, top);
-      a.grips[0] = null;
-      a.watch = rung(length + 30);
-      brace(b);
-    });
-    pose(a, "");
-    a.watch = null;
-    yield* stay(0.5);
-    yield* over(0.8, () => {
-      climbAt(a, top);
-      brace(b);
-      a.watch = headOf(b);
-      b.watch = headOf(a);
-    });
-    // Nobody says anything
-    b.watch = null;
-    for (let c = top; c > 0; c -= 70 * STEP) {
-      climbAt(a, Math.max(0, c));
-      brace(b);
-      yield;
-    }
-    climbing = false;
-    letGo(a);
-    a.lift = 0;
-    a.tilt = 0;
-    a.watch = null;
-    face(a, base);
-    pose(a, "facepalm");
-    yield* over(0.9, () => brace(b));
-    pose(a, "");
-
-    // Shuffle it over, upright, one on each side
-    if (!ladder) return base;
-    const next = ball.x - lies * Math.sin(REST) * length;
-    ladder.up = false;
-    yield* walk(a, base + lies * 12, 60);
-    const grip = () => {
-      if (!ladder) return;
-      a.grips = [rung(33, lies * 4), rung(25, lies * 4)];
-      b.grips = [rung(33, -lies * 4), rung(25, -lies * 4)];
-    };
-    pose(b, "");
-    yield* over(0.4, (k) => {
-      if (!ladder) return;
-      ladder.angle = lies * REST * (1 - ease(k));
-      ladder.foot.y = world.ground() - 4 * ease(k);
-      face(a, base);
-      face(b, base + lies);
-      grip();
-    });
-    a.goal = next + lies * 12;
-    b.goal = next - lies * 12;
-    a.pace = b.pace = 62;
-    let t = 0;
-    while (Math.abs(a.x - a.goal) > 0.6 || Math.abs(b.x - b.goal) > 0.6) {
-      t += STEP;
-      ladder.foot.x = (a.x + b.x) / 2;
-      ladder.angle = Math.sin(t * 5) * 0.035; // it doesn't want to stay upright
-      a.facing = -lies;
-      b.facing = lies;
-      grip();
-      // Brushing past a word that hangs lower than the ladder's top
-      const tip = rung(length);
-      for (const w of world.words()) {
-        if (w.bottom > tip.y && tip.x > w.left - 6 && tip.x < w.right + 6) {
-          world.nudge(w, { x: tip.x, y: w.bottom }, Math.sign(next - base) * 9, -5);
-        }
-      }
-      yield;
-    }
-    const from = { x: ladder.foot.x, angle: ladder.angle };
-    yield* over(0.4, (k) => {
-      if (!ladder) return;
-      const e = ease(k);
-      ladder.foot.x = from.x + (next - from.x) * e;
-      ladder.foot.y = world.ground() - 4 * (1 - e);
-      ladder.angle = from.angle + (lies * REST - from.angle) * e;
-      grip();
-    });
-    ladder.up = true;
-    letGo(a);
-    return next;
-  }
 
   // ---------- Gag: mind the ladder ----------
 
